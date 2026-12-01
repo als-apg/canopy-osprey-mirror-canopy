@@ -30,7 +30,7 @@ import threading
 from typing import Any, Literal
 from pathlib import Path
 from contextlib import contextmanager
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 # The text rules live in canopy_mcp.text; re-exported for the callers that import them from here.
 from canopy_mcp.text import (  # noqa: F401
@@ -51,6 +51,11 @@ MAX_ASSET_BYTES = 5 * 2**20
 # so a personal store with a library beside it reserves ``library`` as a first id segment.
 DRAFTS = "drafts"
 LIBRARY = "library"
+# A library folder's channel index, ``screens/<folder>/channel-index.json``: a JSON file the
+# viewer reads to find the screens that show a channel. Served as bytes, never parsed; a
+# file over the cap is not served.
+CHANNEL_INDEX_FILE = "channel-index.json"
+MAX_CHANNEL_INDEX_BYTES = 16 * 2**20
 ASSET_SEGMENT = re.compile(r"[A-Za-z0-9 ._-]+")
 # The suffixes a pushed image may carry: SVG is markup a browser executes, so it stays a draft.
 PUSH_IMAGE_SUFFIXES = IMAGE_SUFFIXES - {".svg"}
@@ -361,6 +366,15 @@ def contained_file(root: Path, relpath: Path | str) -> Path | None:
     if not target.is_relative_to(base) or not target.is_file():
         return None
     return target
+
+
+def is_channel_index(parts: Sequence[str]) -> bool:
+    """Whether ``parts`` (a path below a store root, split on ``/``) names a folder's channel index.
+
+    That is ``screens/<folder>/channel-index.json``, the name spelled exactly and
+    the folder one level below ``screens/``; at any other depth the name is no index.
+    """
+    return len(parts) == 3 and parts[0] == "screens" and parts[2] == CHANNEL_INDEX_FILE
 
 
 def is_reserved_segment(segment: str, extra: Iterable[str] = ()) -> bool:
@@ -982,7 +996,9 @@ class DraftStore:
     def resolve_static(self, relpath: str) -> Path | None:
         """The file under ``root`` a viewer request names, or ``None`` when it is missing or refused.
 
-        Only draft screens and images are served. Anything that could leave the
+        Only draft screens and images are served, and in a library store the
+        channel index of a folder (:func:`is_channel_index`) up to
+        :data:`MAX_CHANNEL_INDEX_BYTES`. Anything that could leave the
         root -- ``..`` in any encoding, absolute paths, backslashes, NUL, symlinks
         pointing outside -- is refused. A store of another category than ``drafts``
         serves only what lies under ``screens/``, and a reserved first segment (at
@@ -999,6 +1015,12 @@ class DraftStore:
             return None
         if parts[0] in self.reserved or (parts[0] == "screens" and len(parts) > 1 and parts[1] in self.reserved):
             return None
+        if self.category == LIBRARY and is_channel_index(parts):
+            target = contained_file(self.root, Path(*parts))
+            try:
+                return target if target is not None and target.stat().st_size <= MAX_CHANNEL_INDEX_BYTES else None
+            except OSError:
+                return None
         name = parts[-1].lower()
         if not (name.endswith(SCREEN_SUFFIX) or Path(name).suffix in IMAGE_SUFFIXES):
             return None

@@ -780,7 +780,7 @@
       },
       "refusals": [
         "outside_screens: README.md: a library root holds only screens/, the LIBRARY-REPORT files and navigation.json; delete it",
-        "suffix: screens/notes.txt: neither a *.screen.json file nor an image; delete it",
+        "suffix: screens/notes.txt: neither a *.screen.json file, an image nor a folder's channel-index.json; delete it",
         "svg: screens/a/icon.svg: SVG is markup a browser runs; delete it or convert it to a raster image",
         "crossRootRefs: screen a/top node cross at /root/children/0/props/file: ../../../screens/p.screen.json",
         "rootRelativeRefs: screen a/top node rooted at /root/children/1/props/actions/0/file: /a/other.screen.json",

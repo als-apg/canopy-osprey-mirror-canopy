@@ -7,6 +7,7 @@ no tool can change it, and without the variable nothing here exists.
 """
 
 import json
+import hashlib
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,13 @@ from starlette.testclient import TestClient
 from canopy_mcp.app import create_app
 from canopy_mcp.png import PNG_SIGNATURE
 from canopy_mcp.urls import draft_url, embed_path
-from canopy_mcp.store import DraftStore, ReadOnlyStore, InvalidDraftId, open_stores
+from canopy_mcp.store import (
+    MAX_CHANNEL_INDEX_BYTES,
+    DraftStore,
+    ReadOnlyStore,
+    InvalidDraftId,
+    open_stores,
+)
 from canopy_mcp.tools import push as push_module
 from canopy_mcp.tools import check as check_module
 from canopy_mcp.tools import drafts, _common, convert, screenshot
@@ -245,6 +252,58 @@ def test_library_store_serves_screens_and_images_under_screens(roots: tuple[Path
     assert library.resolve_static("%73creens/sr/logo.png") is not None  # decoded before the rule applies
 
 
+INDEX = b'{"version": 1, "screens": ["overview"], "channels": {"SR:PV": [0]}}\n'
+INDEX_PATH = "screens/sr/channel-index.json"
+# Each holds a file of the index's name (or a near one) on disk; none is a folder's channel index.
+NOT_AN_INDEX = [
+    "channel-index.json",
+    "screens/channel-index.json",
+    "screens/sr/deep/channel-index.json",
+    "screens/sr/Channel-Index.json",
+    "screens/sr/channel-index.json.bak",
+    "screens/sr/other.json",
+]
+
+
+def _put_indexes(library: Path) -> None:
+    _put(library / INDEX_PATH, INDEX)
+    for relpath in NOT_AN_INDEX:
+        _put(library / relpath, INDEX)
+
+
+def test_library_store_serves_a_folder_channel_index(roots: tuple[Path, Path]) -> None:
+    _put_indexes(roots[1])
+    _, library = open_stores(*roots)
+
+    assert library is not None
+    assert library.resolve_static(INDEX_PATH) == (roots[1] / INDEX_PATH).resolve()
+    assert library.resolve_static("screens/sr/channel%2Dindex.json") is not None  # decoded before the rule applies
+    for relpath in [*NOT_AN_INDEX, "screens/sr/deep/../channel-index.json", "screens/sr/%2e%2e/sr/channel-index.json"]:
+        assert library.resolve_static(relpath) is None, relpath
+    assert library.resolve_static("screens/rf/channel-index.json") is None
+
+
+def test_a_personal_store_does_not_serve_a_channel_index(roots: tuple[Path, Path]) -> None:
+    _put(roots[0] / "screens" / "mine" / "channel-index.json", INDEX)
+    personal, _ = open_stores(*roots)
+
+    assert personal.resolve_static("screens/mine/channel-index.json") is None
+    assert DraftStore(roots[0]).resolve_static("screens/mine/channel-index.json") is None
+
+
+def test_a_channel_index_over_the_limit_is_not_served(roots: tuple[Path, Path]) -> None:
+    index = _put(roots[1] / INDEX_PATH, b"")
+    _, library = open_stores(*roots)
+    assert library is not None
+
+    with index.open("wb") as fh:
+        fh.truncate(MAX_CHANNEL_INDEX_BYTES)
+    assert library.resolve_static(INDEX_PATH) is not None
+    with index.open("ab") as fh:
+        fh.write(b"\n")
+    assert library.resolve_static(INDEX_PATH) is None
+
+
 def test_a_library_root_that_does_not_exist_is_an_empty_library(tmp_path: Path) -> None:
     _, library = open_stores(tmp_path / "drafts", tmp_path / "absent")
 
@@ -335,6 +394,51 @@ def test_library_image_is_sandboxed_like_a_draft_image(client: TestClient) -> No
 )
 def test_nothing_else_is_served_under_the_library_prefix(client: TestClient, path: str) -> None:
     assert client.get(path).status_code == 404
+
+
+def test_a_channel_index_is_served_as_json_with_validators(client: TestClient, roots: tuple[Path, Path]) -> None:
+    url = f"/drafts/library/{INDEX_PATH}"
+    assert client.get(url).status_code == 404
+    _put_indexes(roots[1])
+
+    r = client.get(url)
+    assert r.status_code == 200
+    assert r.content == INDEX
+    assert r.headers["content-type"].startswith("application/json")
+    assert r.headers["etag"] == f'"{hashlib.sha256(INDEX).hexdigest()}"'
+    assert r.headers["cache-control"] == "no-cache"
+    assert "last-modified" in r.headers
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert client.head(url).headers["etag"] == r.headers["etag"]
+    assert client.get(url, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+    _put(roots[1] / INDEX_PATH, INDEX.replace(b"SR:PV", b"SR:OTHER"))
+    changed = client.get(url, headers={"If-None-Match": r.headers["etag"]})
+    assert changed.status_code == 200 and changed.headers["etag"] != r.headers["etag"]
+
+
+@pytest.mark.parametrize("relpath", [*NOT_AN_INDEX, "screens/rf/channel-index.json"])
+def test_no_other_channel_index_path_is_served(client: TestClient, roots: tuple[Path, Path], relpath: str) -> None:
+    _put_indexes(roots[1])
+    assert client.get(f"/drafts/library/{relpath}").status_code == 404
+
+
+def test_a_channel_index_over_the_limit_is_a_404(client: TestClient, roots: tuple[Path, Path]) -> None:
+    with _put(roots[1] / INDEX_PATH, b"").open("wb") as fh:
+        fh.truncate(MAX_CHANNEL_INDEX_BYTES + 1)
+    assert client.get(f"/drafts/library/{INDEX_PATH}").status_code == 404
+
+
+def test_a_channel_index_is_not_in_the_manifest(client: TestClient, roots: tuple[Path, Path]) -> None:
+    _put_indexes(roots[1])
+    _put(roots[0] / "screens" / "mine" / "channel-index.json", INDEX)
+
+    screens = client.get("/drafts/manifest.json").json()["screens"]
+    assert [(s["id"], s["category"], s["path"]) for s in screens] == [
+        ("mine/view", "drafts", "screens/mine/view.screen.json"),
+        ("sr/overview", "library", "library/screens/sr/overview.screen.json"),
+    ]
+    assert client.get("/drafts/screens/mine/channel-index.json").status_code == 404
 
 
 def test_library_prefix_never_reaches_the_personal_root(tmp_path: Path) -> None:

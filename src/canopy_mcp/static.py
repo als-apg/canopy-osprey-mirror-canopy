@@ -29,6 +29,7 @@ from canopy_mcp.http import NO_CACHE, etag, not_modified, code_detail_response
 from canopy_mcp.store import (
     LIBRARY,
     SCREEN_SUFFIX,
+    CHANNEL_INDEX_FILE,
     DraftStore,
     InvalidDraftId,
     contained_file,
@@ -427,14 +428,16 @@ def build_routes(
         return _revved(request, rev, lambda: Response(body, media_type="application/json"))
 
     async def draft_file(request: Request) -> Response:
-        """A draft screen or image; ``library/<path>`` is answered by the library store alone.
+        """A draft screen, image or library channel index; ``library/<path>`` is answered by the library store alone.
 
         The library store serves nothing outside its ``screens/``, so a report or
-        any other file beside it is a 404. Images (everything that is not a
-        screen) also carry ``Content-Security-Policy: default-src 'none'; sandbox``
-        and ``nosniff``: they are copied in from legacy trees, so an ``.svg``
-        opened directly must not run script and no body may be sniffed into a
-        more capable type.
+        any other file beside it is a 404. It also serves the channel index of a
+        folder, ``screens/<folder>/channel-index.json``, as ``application/json``
+        bytes it never parses. A file that is not a screen (an image or the
+        channel index) carries an ETag over its bytes and
+        ``Content-Security-Policy: default-src 'none'; sandbox`` and ``nosniff``:
+        images are copied in from legacy trees, so an ``.svg`` opened directly
+        must not run script and no body may be sniffed into a more capable type.
         """
         relpath = request.path_params["path"]
         owner = store
@@ -449,7 +452,7 @@ def build_routes(
         rev = _screen_rev(owner, target) if is_screen else None
         if rev is None:
             rev = file_rev(target)
-        media = "application/json" if is_screen else None
+        media = "application/json" if is_screen or target.name == CHANNEL_INDEX_FILE else None
         extra = None if is_screen else IMAGE_HEADERS
         return _revved(request, rev, lambda: FileResponse(target, media_type=media), extra)
 
