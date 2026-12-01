@@ -7,9 +7,11 @@ with a FakeClock standing in for the server's receive clock.
 from __future__ import annotations
 
 import time
+import asyncio
 
 import pytest
 
+from canopy.vole.errors import BufferAtCapacity
 from canopy.contracts.sample import AlarmSeverity
 from canopy.vole.buffer.ring import MAX_CLOSED_OUTAGES, PerPVRing, StoredSample
 from canopy.vole.services.hare_ingest import HareIngestService
@@ -229,3 +231,71 @@ class TestBounds:
         test_service.defer_provision("NEW:1", fake_clock.now_ns() + S)  # reaches the mark: prunes
         assert test_service._retry_after == {"NEW:1": fake_clock.now_ns() + S}
         assert test_service.provision_retry_after_ns("OLD:0") == 0
+
+
+class TestReconnectOrder:
+    """An outage closes only once the reconnect's sample is stored."""
+
+    async def _disconnect(self, channel):
+        await channel.send_json({"type": "initial", "data": {"P": _pv(NOW, 1.0)}})
+        await channel.send_json({"type": "diff", "data": {"P": _pv(NOW, None, connected=False)}})
+
+    async def test_while_the_append_waits_the_outage_is_still_open(self, test_service, channel):
+        await self._disconnect(channel)
+        lock = test_service._store.lock_for("P")
+        await lock.acquire()  # the reconnect's append is contended
+        try:
+            task = asyncio.create_task(channel.send_json({"type": "diff", "data": {"P": _pv(NOW + S, 2.0)}}))
+            await asyncio.sleep(0.01)
+            # A subscriber woken now must not read the pre-outage 1.0 as current.
+            assert test_service.in_open_outage("P")
+        finally:
+            lock.release()
+        await task
+        assert not test_service.in_open_outage("P")
+        assert test_service.read_latest_sync("P").value == 2.0
+
+    async def test_a_refused_append_leaves_the_outage_open(self, test_service, channel, monkeypatch):
+        await self._disconnect(channel)
+        append = test_service.append
+
+        async def refuse(pv, sample, **kwargs):
+            raise BufferAtCapacity("over the memory ceiling")
+
+        monkeypatch.setattr(test_service, "append", refuse)
+        await channel.send_json({"type": "diff", "data": {"P": _pv(NOW + S, 2.0)}})
+        assert test_service.in_open_outage("P")  # 1.0 is not the PV's value now
+        monkeypatch.setattr(test_service, "append", append)
+        await channel.send_json({"type": "diff", "data": {"P": _pv(NOW + 2 * S, 3.0)}})
+        assert not test_service.in_open_outage("P")
+        assert test_service.read_latest_sync("P").value == 3.0
+
+
+class TestReceiveStamps:
+    """Receive stamps only increase, so a ``samples_since`` cursor never skips a sample."""
+
+    async def test_a_backward_clock_step_loses_no_sample_for_a_cursor_reader(self, test_service, fake_clock, channel):
+        cursor, delivered = 0, []
+        for k in range(1, 11):
+            fake_clock.advance(-3 * S if k == 8 else S)  # the wall clock is stepped back 3 s once
+            await channel.send_json({"type": "diff", "data": {"P": _pv(NOW + k * S, float(k))}})
+            new = test_service.samples_since("P", cursor)
+            if new:
+                cursor = max(s.recv_ns for s in new)
+            delivered += [s.value for s in new]
+        assert delivered == [float(k) for k in range(1, 11)]
+
+    async def test_frames_on_the_same_clock_tick_get_distinct_stamps(self, test_service, channel):
+        await channel.send_json({"type": "diff", "data": {"P": _pv(NOW + 1, 1.0)}})
+        first = test_service.samples_since("P", 0)
+        await channel.send_json({"type": "diff", "data": {"P": _pv(NOW + 2, 2.0)}})  # no clock advance
+        second = test_service.samples_since("P", max(s.recv_ns for s in first))
+        assert [s.value for s in second] == [2.0]
+
+    async def test_the_watermark_never_steps_back(self, fake_clock, ingest, channel):
+        fake_clock.advance(10 * S)
+        await channel.send_json({"type": "flush", "timestamp": 0.0})
+        before = ingest.watermark_ns
+        fake_clock.advance(-5 * S)
+        await channel.send_json({"type": "flush", "timestamp": 0.0})
+        assert ingest.watermark_ns > before
