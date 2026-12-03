@@ -737,9 +737,30 @@ cp -R "$VIEWER_DIST" "$STAGE/viewer"
 
 # --- trace -----------------------------------------------------------------------
 if [ "$NO_TRACE" = 0 ]; then
-    (cd "$TRACE_SRC" && js pnpm exec tsc -b && js pnpm exec vite build --base=./) \
+    # canopy serves Trace at {prefix}/trace/, one directory below the modules
+    # its requests go to ({prefix}/mole, /hare, /magpie, /elog, /channels).
+    # VITE_CANOPY_BASE_PATH=.. tells Trace to send them to the parent directory
+    # of its page; unset, it sends them to the site root, where they 404.
+    (cd "$TRACE_SRC" && js pnpm exec tsc -b \
+        && VITE_CANOPY_BASE_PATH=.. js pnpm exec vite build --base=./) \
         || die "building the Trace export of $TRACE_SHA failed"
     [ -s "$TRACE_SRC/dist/index.html" ] || die "trace dist missing (dist/index.html)"
+    # Vite inlines the base path as the first argument of the connection's
+    # baseUrl getter; every copy in the dist must be the '..' set above, so a
+    # Trace that would call the site root is never shipped. A changed bundle
+    # shape finds no getter and fails here too, rather than passing unchecked.
+    python3 -I -c '
+import pathlib, re, sys
+getter = re.compile(r"get baseUrl\(\)\{return [\w$]+\(([^,()]+),")
+found = [m.group(1) for js in sorted(pathlib.Path(sys.argv[1]).rglob("*.js"))
+         for m in getter.finditer(js.read_text(encoding="utf-8"))]
+if not found:
+    sys.exit("no canopy connection baseUrl getter in the Trace dist; cannot check where it sends requests")
+wrong = sorted({a for a in found if a not in ("`..`", "\"..\"", "'"'"'..'"'"'")})
+if wrong:
+    sys.exit("the Trace dist takes its base path from " + ", ".join(wrong) + ", not .. (void 0 is unset: the site root)")
+' "$TRACE_SRC/dist" \
+        || die "the Trace build of $TRACE_SHA would call the site root instead of {prefix}/ (VITE_CANOPY_BASE_PATH)"
     # Trace's own `build` script ends with this check; the steps above replace
     # that script, so the check is run here, on the dist that is shipped.
     (cd "$TRACE_SRC" && js pnpm run check-dist) \
