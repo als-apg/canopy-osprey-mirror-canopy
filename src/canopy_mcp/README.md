@@ -57,6 +57,7 @@ unset.
 | `CANOPY_LIBRARY_DIR` | unset | A read-only screen library served beside the drafts. Its screens are `library/<id>` to the tools and `/embed/library/<id>` to the viewer. Only its `screens/` subtree is served. An optional `navigation.json` at its root orders its screens for the viewer's sidebar and is passed on as the manifest's `navigation` (format in `navigation.py` and the appliance guide). |
 | `CANOPY_HOME_SCREEN` | unset | The library screen the viewer opens on, as its id under `CANOPY_LIBRARY_DIR` (`facility/overview`). Handed to the viewer as `config.json`'s `home`. A value that is not a relative path of plain segments (a leading slash, a `.`, `..` or empty segment, a backslash) stops the server at startup. |
 | `CANOPY_PV_DETAILS_URL` | unset | The page about one PV, opened from a PV's right-click menu in the viewer: an http(s) or viewer-relative URL in which `{pv}` stands for the PV name. Handed to the viewer as `config.json`'s `pvDetails`; unset, the menu has no such entry. A URL without `{pv}` or with another scheme stops the server at startup. |
+| `CANOPY_HOST_SECTIONS_FILE` | unset | A JSON file listing the sections the embedding host adds to the viewer's sidebar, between the collections and Tools: an array of at most 8 `{"id", "label", "url"}` objects. `id` matches `[a-z0-9][a-z0-9-]{0,31}` and is unique, `label` has 1 to 40 characters, and `url` is an absolute path on the origin that serves the viewer (one leading `/`; no scheme, `//`, backslash or whitespace). The host serves that path, which need not lie below `CANOPY_URL_PREFIX`; see *Host sidebar sections* below. Handed to the viewer as `config.json`'s `hostSections`; unset, the key is absent. A named file that is missing, is not JSON or breaks one of these rules stops the server at startup. |
 | `CANOPY_AUTHORING` | `1` | `0` takes the authoring tools off the server. |
 | `CANOPY_PUSH_DIR` | unset | Where `request_push` writes its bundles, one directory per request. Unset means the tool answers `push_unavailable`. |
 | `CANOPY_CACHE_DIR` | `<CANOPY_DRAFTS_DIR>/.cache` | Where the server keeps its listing of the screens between runs, one small file per store, so a restart does not read every screen again. Nothing is written into the library. A directory that cannot be written costs only that: the listing is then kept in memory. |
@@ -118,6 +119,57 @@ That includes this server's own screenshot browser and loopback health
 probes, which reach it directly: they render the standalone look by design
 and never request a host file. No script is added to any page and no URL
 parameter reaches the list.
+
+## Host sidebar sections
+
+A host that embeds the panel can add sections of its own to the viewer's
+sidebar, such as a list of screens waiting for a review. The host names each
+section and a URL; the viewer fetches the URL and draws the list. This server
+only passes the names on: it never requests a section's URL and does not know
+what a section holds.
+
+`CANOPY_HOST_SECTIONS_FILE` names a JSON file, read once at startup:
+
+```json
+[{ "id": "proposals", "label": "Proposals", "url": "/panel/proposals/sections/proposals" }]
+```
+
+| Key | Rule |
+|-----|------|
+| `id` | `[a-z0-9][a-z0-9-]{0,31}`, unique in the file. |
+| `label` | The section's heading, 1 to 40 characters. |
+| `url` | An absolute path on the origin that serves the viewer: one leading `/`, no scheme, no `//`, no backslash, no whitespace. The host serves it; it need not lie below `CANOPY_URL_PREFIX`. |
+
+The file holds at most 8 sections and no other keys. `config.json` then
+carries them, in file order, as `hostSections: [{id, label, url}]`; with the
+variable unset the key is absent and the sidebar is as it was.
+
+For each section the viewer sends `GET <url>` from the page (same origin, with
+the page's credentials, `Accept: application/json`, `cache: no-store`) when
+the sidebar mounts and when the user refreshes the section. The host answers
+
+```json
+{
+  "items": [
+    { "label": "Vacuum overview", "detail": "proposed 2 days ago", "href": "https://example.org/reviews/12", "screen": "library/vacuum/overview" }
+  ],
+  "note": "1 waiting for review"
+}
+```
+
+- `items` is required. Each item needs a `label` of 1 to 200 characters.
+  `detail` is an optional secondary text. `href` is an optional `http(s)` URL
+  the viewer opens in a new browser tab; any other scheme is refused. `screen`
+  is an optional screen id (`library/<id>`) the viewer opens as a tab, like a
+  row of its tree. An item with neither is plain text.
+- `note` is an optional line shown under the section's heading.
+- The viewer draws at most 200 items and renders every value as text, never
+  as HTML.
+
+The section sits after the collections and before Tools. While the answer is
+on its way it reads "Loading", an empty list shows the `note` or "Nothing
+here", and a failed request or a body of another shape reads "Could not load"
+and leaves the rest of the sidebar as it is.
 
 ## Tools
 
