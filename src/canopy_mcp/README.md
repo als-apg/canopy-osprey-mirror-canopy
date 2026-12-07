@@ -470,10 +470,17 @@ browser tab and ask again: the batch comes back `refused` with `no_window`.
 `/embed/drafts/<id>?<macros>`, or `/embed/library/<id>` for a library screen,
 in the pv mode the server is configured for (`CANOPY_PV_MODE`). `theme` is
 `light` or `dark`; left out, the viewer's default applies. It waits up to
-4 s for web fonts and for the viewer's PV connection to settle, then returns
-the screen as an inline PNG plus `{width, height, pv}`. `pv` is `connected`
-only when live PVs were reached, and `disconnected` otherwise, mock mode
-included. Nothing is written to disk.
+6 s for web fonts, for the viewer's PV connection to settle and for the
+viewer to say the screen is drawn (`window.__canopy.screenStatus` at `drawn`:
+document loaded, widgets painted, every channel answered with a value or a
+disconnect; or at `failed`, when the viewer shows its error panel), then
+returns the screen as an inline PNG plus `{width, height, pv, rendered}`.
+`pv` is `connected` only when live PVs were reached, and `disconnected`
+otherwise, mock mode included. `rendered` is `false` when the wait ran out
+before the screen was drawn: the image may then be blank or incomplete, the
+result says so in a sentence, and the caller should call again. A viewer
+build that publishes no screen status is captured once its PV connection has
+settled, and `rendered` is left out. Nothing is written to disk.
 
 The page is locked to the server's own origin. A request to any other origin
 is aborted, and so is a same-origin request that is not `GET`, `HEAD` or

@@ -4,18 +4,29 @@ The draft is loaded at ``/embed/drafts/<id>?<macros>`` on this process (a
 library screen, tool id ``library/<id>``, at ``/embed/library/<id>``), so it
 renders exactly as the agent's browser would see it, in the pv mode the
 server serves in ``config.json``. Before capturing, the page gets one shared,
-bounded wait (:data:`SETTLE_TIMEOUT_S`) for two things:
+bounded wait (:data:`SETTLE_TIMEOUT_S`) for three things:
 
 * ``document.fonts.ready``, so text is not captured in a fallback face;
 * ``window.__canopy.pvStatus`` reaching a settled value (``connected``,
   ``disconnected`` or ``mock``). The viewer starts it at ``idle`` and moves
   through ``connecting``, so "anything but connecting" would capture a page
-  that has not tried to connect yet.
+  that has not tried to connect yet;
+* ``window.__canopy.screenStatus`` reaching ``drawn`` or ``failed``. The PV
+  status only says the socket is up; this one says the screen itself is there:
+  its document loaded, its widgets mounted and painted, and every channel it
+  subscribed to answered with a first value or a disconnect (``drawn``), or the
+  viewer showing its error panel instead (``failed``). The viewer starts it at
+  ``loading`` before it sets a PV status, so a page with a settled PV status
+  and no screen status is a viewer build that does not publish one, and is
+  captured as soon as the first two hold.
 
 If the wait runs out the screenshot is still taken: a screen whose PVs never
 connect is exactly what the agent needs to see. ``pv`` then reports
 ``disconnected``, as it does for ``mock``: only a live Hare connection is
-``connected``. Nothing is written to disk; the PNG goes back inline.
+``connected``. A page captured while its screen status was still ``loading``
+is reported ``rendered: false``, with a sentence telling the agent to call
+again, so a blank or half-drawn image is never taken for the screen. Nothing
+is written to disk; the PNG goes back inline.
 
 The browser (see :mod:`canopy_mcp.browser`) is launched by the first call and
 locked to this server's origin; a host where no browser can run answers every
@@ -37,23 +48,42 @@ from canopy_mcp.server import mcp
 from canopy_mcp.browser import Browser, BrowserNotStarted, get_browser
 from canopy_mcp.tools._common import route
 
-# One budget for fonts + PV status, so the whole call stays under 5 s.
-SETTLE_TIMEOUT_S = 4.0
+# One budget for fonts + PV status + screen status, so the whole call stays
+# under 10 s with the browser launch of a first call ahead of it. A screen in
+# mock mode is drawn within a fraction of a second; the budget is sized for a
+# busy host and for a channel that never connects, which the PV service
+# reports only after its seed timeout (2 s by default).
+SETTLE_TIMEOUT_S = 6.0
 NAVIGATION_TIMEOUT_MS = 10_000
 SCREEN_ROOT_SELECTOR = "[data-testid='screen-root']"
 SETTLED_STATUSES = ("connected", "disconnected", "mock")
+# The screen statuses that end the wait: the screen, or the viewer's error panel, is on the page.
+RENDERED_STATUSES = ("drawn", "failed")
+NOT_RENDERED_NOTE = (
+    "rendered is false: the page was captured before the screen finished drawing, so the image "
+    "may be blank or incomplete. Do not judge the screen from it; call screenshot again."
+)
 
 # Bounded inside the page, so an unsettled page never leaves a pending call behind.
+# A page that publishes no screenStatus is waited for on its PV status alone.
 _SETTLE_JS = """
-async ({ settled, timeoutMs }) => {
+async ({ settled, rendered, timeoutMs }) => {
   const deadline = Date.now() + timeoutMs;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await Promise.race([document.fonts.ready, sleep(timeoutMs)]);
-  const done = () => settled.includes(window.__canopy && window.__canopy.pvStatus);
+  const canopy = () => window.__canopy || {};
+  const done = () =>
+    settled.includes(canopy().pvStatus) &&
+    (canopy().screenStatus === undefined || rendered.includes(canopy().screenStatus));
   while (!done() && Date.now() < deadline) await sleep(25);
 }
 """
-_STATUS_JS = "() => (window.__canopy && window.__canopy.pvStatus) || null"
+_STATUS_JS = """
+() => {
+  const canopy = window.__canopy || {};
+  return { pv: canopy.pvStatus || null, screen: canopy.screenStatus || null };
+}
+"""
 
 THEMES = ("light", "dark")
 Theme = Literal["light", "dark"]
@@ -94,6 +124,14 @@ def embed_url(
 def pv_state(status: str | None) -> str:
     """Map the viewer's ``pvStatus`` onto the tool's ``connected|disconnected``."""
     return "connected" if status == "connected" else "disconnected"
+
+
+def rendered_state(status: str | None) -> bool | None:
+    """Whether the viewer's ``screenStatus`` says the page shows its screen (or its error panel).
+
+    ``None`` for a viewer that publishes no screen status: nothing is known either way.
+    """
+    return None if status is None else status in RENDERED_STATUSES
 
 
 MAX_VIEWPORT = 4096
@@ -183,10 +221,11 @@ async def capture(
     theme: Theme | None = None,
     category: str = DRAFTS,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Render ``draft_id`` of ``category`` and return ``(png, {width, height, pv})``.
+    """Render ``draft_id`` of ``category`` and return ``(png, {width, height, pv, rendered})``.
 
     ``size`` is the screen's ``metadata.size``; the page is sized to fit it.
     ``theme`` renders the page in ``light`` or ``dark``; see :func:`embed_url`.
+    ``rendered`` is left out when the viewer publishes no screen status.
     """
     url = embed_url(browser.base_url, draft_id, macros, theme=theme, category=category)
     async with browser.context() as context:
@@ -197,13 +236,24 @@ async def capture(
         response = await page.goto(url, wait_until="load", timeout=NAVIGATION_TIMEOUT_MS)
         if response is not None and not response.ok:
             raise ToolError(f"viewer answered HTTP {response.status} for {url}")
-        # Out of time: capture what is there; pv reports the unsettled status.
-        await page.evaluate(_SETTLE_JS, {"settled": list(SETTLED_STATUSES), "timeoutMs": int(settle_timeout_s * 1000)})
+        # Out of time: capture what is there; pv and rendered report the unsettled statuses.
+        await page.evaluate(
+            _SETTLE_JS,
+            {
+                "settled": list(SETTLED_STATUSES),
+                "rendered": list(RENDERED_STATUSES),
+                "timeoutMs": int(settle_timeout_s * 1000),
+            },
+        )
         status = await page.evaluate(_STATUS_JS)
         root = await page.query_selector(SCREEN_ROOT_SELECTOR)
         data = await _shoot(page, root)
     width, height = png_size(data)
-    return data, {"width": width, "height": height, "pv": pv_state(status)}
+    info: dict[str, Any] = {"width": width, "height": height, "pv": pv_state(status["pv"])}
+    rendered = rendered_state(status["screen"])
+    if rendered is not None:
+        info["rendered"] = rendered
+    return data, info
 
 
 def _draft_size(store: DraftStore, draft_id: str) -> dict[str, Any] | None:
@@ -233,12 +283,17 @@ async def screenshot(id: str, macros: dict[str, str] | None = None, theme: Theme
     """Render draft ``id`` (or ``library/<id>``, a shared library screen) in the viewer and return it as a PNG image.
 
     ``macros`` are passed to the screen as ``$(NAME)`` values. Also returns
-    ``{width, height, pv}``; ``pv`` is ``connected`` only when the viewer
-    reached live PVs, otherwise ``disconnected`` (including mock mode), so
-    blank values in the image may just mean no PV data. Use it after each
-    edit to check layout; nothing is saved to disk. ``theme`` (``light`` or
-    ``dark``) renders the screen in that color scheme; leave it out for the
-    viewer's default.
+    ``{width, height, pv, rendered}``; ``pv`` is ``connected`` only when the
+    viewer reached live PVs, otherwise ``disconnected`` (including mock mode),
+    so blank values in the image may just mean no PV data. Read ``rendered``
+    before the image: ``true`` means the screen (or the viewer's error panel
+    for it) was fully drawn when captured; ``false`` means the page was
+    captured before the screen finished drawing, so the image may be blank or
+    incomplete and you should call ``screenshot`` again instead of judging the
+    screen from it. ``rendered`` is absent when the viewer cannot say. Use the
+    tool after each edit to check layout; nothing is saved to disk. ``theme``
+    (``light`` or ``dark``) renders the screen in that color scheme; leave it
+    out for the viewer's default.
     """
     if theme is not None and theme not in THEMES:
         raise ToolError(f"theme must be one of {', '.join(THEMES)}, not {theme!r}")
@@ -252,4 +307,7 @@ async def screenshot(id: str, macros: dict[str, str] | None = None, theme: Theme
         raise ToolError(str(exc)) from exc
     except _playwright_errors() as exc:
         raise ToolError(f"screenshot failed: {exc}") from exc
-    return ToolResult(content=[Image(data=data, format="png"), info], structured_content=info)
+    content: list[Any] = [Image(data=data, format="png"), info]
+    if info.get("rendered") is False:
+        content.append(NOT_RENDERED_NOTE)
+    return ToolResult(content=content, structured_content=info)

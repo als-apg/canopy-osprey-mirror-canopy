@@ -22,7 +22,7 @@ from collections.abc import Iterator
 
 import pytest
 import uvicorn
-from mcp.types import ImageContent
+from mcp.types import TextContent, ImageContent
 from fastmcp.exceptions import ToolError
 from starlette.testclient import TestClient
 
@@ -36,14 +36,19 @@ from canopy_mcp.tools.screenshot import (
     STRIP_ROWS,
     SETTLE_TIMEOUT_S,
     STRIP_MIN_PIXELS,
+    NOT_RENDERED_NOTE,
+    NAVIGATION_TIMEOUT_MS,
     _shoot,
     capture,
     pv_state,
     embed_url,
     viewport_for,
+    rendered_state,
 )
 
 ROOT_W, ROOT_H = 240, 120
+# When the stub page's screen status leaves ``loading``: after its PV status settled (150 ms).
+SCREEN_DRAWN_MS = 500
 
 # A page with no ``window.__canopy`` and no screen root.
 PLAIN_INDEX = """<!doctype html>
@@ -60,9 +65,21 @@ STUB_INDEX = f"""<!doctype html>
     <div id="root"><div data-testid="screen-root" style="width:{ROOT_W}px;height:{ROOT_H}px;background:#08c"></div></div>
     <script>
       window.__canopy = {{ pvStatus: 'idle' }};
-      const target = new URLSearchParams(location.search).get('STATUS');
+      const query = new URLSearchParams(location.search);
+      const target = query.get('STATUS');
       setTimeout(() => {{ window.__canopy.pvStatus = 'connecting'; }}, 20);
       if (target) setTimeout(() => {{ window.__canopy.pvStatus = target; }}, 150);
+      // SCREEN: a viewer that publishes screenStatus. It starts at loading and
+      // reaches the named status well after the PV status settled ('never'
+      // stays at loading). Without SCREEN the page publishes none.
+      const screen = query.get('SCREEN');
+      if (screen) window.__canopy.screenStatus = 'loading';
+      if (screen && screen !== 'never') {{
+        setTimeout(() => {{
+          document.querySelector('[data-testid="screen-root"]').dataset.drawn = 'true';
+          window.__canopy.screenStatus = screen;
+        }}, {SCREEN_DRAWN_MS});
+      }}
     </script>
   </body>
 </html>
@@ -180,6 +197,14 @@ def test_embed_url_rejects_invalid_ids(bad: str) -> None:
 )
 def test_pv_state(status: str | None, pv: str) -> None:
     assert pv_state(status) == pv
+
+
+@pytest.mark.parametrize(
+    ("status", "rendered"),
+    [("drawn", True), ("failed", True), ("loading", False), (None, None)],
+)
+def test_rendered_state(status: str | None, rendered: bool | None) -> None:
+    assert rendered_state(status) is rendered
 
 
 @pytest.mark.parametrize(
@@ -422,7 +447,79 @@ async def test_unsettled_status_wait_is_bounded(stub_browser: Browser) -> None:
 
 
 def test_default_wait_fits_the_budget() -> None:
-    assert SETTLE_TIMEOUT_S <= 4.0
+    # The wait alone, and the wait after a navigation that used all of its own
+    # time, each leave the call well inside what an MCP client waits for.
+    assert SETTLE_TIMEOUT_S <= 6.0
+    assert SETTLE_TIMEOUT_S + NAVIGATION_TIMEOUT_MS / 1000 <= 20.0
+
+
+async def test_waits_for_the_screen_to_be_drawn_after_the_pv_status_settled(stub_browser: Browser) -> None:
+    # The PV status settles at 150 ms, the screen is drawn at SCREEN_DRAWN_MS:
+    # a capture that stopped at the PV status would report the screen undrawn.
+    started = time.monotonic()
+    data, info = await capture(stub_browser, "area/view", {"STATUS": "connected", "SCREEN": "drawn"})
+    elapsed = time.monotonic() - started
+    assert data.startswith(PNG_SIGNATURE)
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "connected", "rendered": True}
+    assert elapsed >= SCREEN_DRAWN_MS / 1000
+
+
+async def test_a_failed_screen_is_a_rendered_capture(stub_browser: Browser) -> None:
+    # The viewer's error panel is on the page: that is what there is to see.
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "failed"})
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
+
+
+async def test_a_screen_still_loading_when_the_wait_runs_out_is_not_rendered(stub_browser: Browser) -> None:
+    started = time.monotonic()
+    data, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "never"}, settle_timeout_s=0.5)
+    elapsed = time.monotonic() - started
+    assert data.startswith(PNG_SIGNATURE)  # the image is still returned
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": False}
+    assert 0.5 <= elapsed < 0.5 + 3.0
+
+
+async def test_a_wait_shorter_than_the_draw_is_not_rendered(stub_browser: Browser) -> None:
+    _, info = await capture(
+        stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn"}, settle_timeout_s=SCREEN_DRAWN_MS / 2000
+    )
+    assert info["rendered"] is False
+
+
+async def test_a_viewer_without_a_screen_status_is_not_waited_for(stub_browser: Browser) -> None:
+    # An older viewer build: captured once its PV status settled, and no claim either way.
+    started = time.monotonic()
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock"})
+    elapsed = time.monotonic() - started
+    assert "rendered" not in info
+    assert elapsed < SETTLE_TIMEOUT_S / 2
+
+
+@pytest.mark.parametrize(
+    ("info", "noted"),
+    [
+        ({"width": 1, "height": 1, "pv": "connected", "rendered": False}, True),
+        ({"width": 1, "height": 1, "pv": "connected", "rendered": True}, False),
+        ({"width": 1, "height": 1, "pv": "connected"}, False),
+    ],
+)
+async def test_the_tool_says_in_words_when_the_screen_was_not_drawn(
+    info: dict, noted: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_capture(browser, draft_id, macros=None, **kwargs):
+        return PNG_SIGNATURE, dict(info)
+
+    monkeypatch.setattr(screenshot_module, "get_settings", lambda: _settings(tmp_path, None))
+    monkeypatch.setattr(screenshot_module, "get_browser", lambda: object())
+    monkeypatch.setattr(screenshot_module, "capture", fake_capture)
+
+    result = await screenshot_module.screenshot("area/view")
+
+    assert result.structured_content == info
+    texts = [block.text for block in result.content if isinstance(block, TextContent)]
+    assert (NOT_RENDERED_NOTE in texts) is noted
+    assert len(texts) == (2 if noted else 1)
+    assert "call screenshot again" in NOT_RENDERED_NOTE
 
 
 async def test_page_without_canopy_hook_falls_back_to_full_page(fixture_server: _Server) -> None:
@@ -466,6 +563,9 @@ async def test_screenshot_tool_over_mcp_with_lifespan_browser(
         before = sorted(p.relative_to(drafts) for p in drafts.rglob("*"))
         async with Client(f"{server.base_url}/mcp") as client:
             result = await client.call_tool("screenshot", {"id": "area/view", "macros": {"STATUS": "mock"}})
+            drawn = await client.call_tool(
+                "screenshot", {"id": "area/view", "macros": {"STATUS": "mock", "SCREEN": "drawn"}}
+            )
             themed = await client.call_tool(
                 "screenshot", {"id": "area/view", "macros": {"STATUS": "mock"}, "theme": "dark"}
             )
@@ -473,6 +573,7 @@ async def test_screenshot_tool_over_mcp_with_lifespan_browser(
                 await client.call_tool("screenshot", {"id": "area/view", "theme": "blue"})
         assert browser.running  # launched by the first call, kept for the next
         assert themed.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
+        assert drawn.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
         images = [block for block in result.content if isinstance(block, ImageContent)]
         assert len(images) == 1 and images[0].mimeType == "image/png"
         assert result.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
