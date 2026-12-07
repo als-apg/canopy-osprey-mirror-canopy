@@ -57,7 +57,7 @@ unset.
 | `CANOPY_LIBRARY_DIR` | unset | A read-only screen library served beside the drafts. Its screens are `library/<id>` to the tools and `/embed/library/<id>` to the viewer. Only its `screens/` subtree is served. An optional `navigation.json` at its root orders its screens for the viewer's sidebar and is passed on as the manifest's `navigation` (format in `navigation.py` and the appliance guide). |
 | `CANOPY_HOME_SCREEN` | unset | The library screen the viewer opens on, as its id under `CANOPY_LIBRARY_DIR` (`facility/overview`). Handed to the viewer as `config.json`'s `home`. A value that is not a relative path of plain segments (a leading slash, a `.`, `..` or empty segment, a backslash) stops the server at startup. |
 | `CANOPY_PV_DETAILS_URL` | unset | The page about one PV, opened from a PV's right-click menu in the viewer: an http(s) or viewer-relative URL in which `{pv}` stands for the PV name. Handed to the viewer as `config.json`'s `pvDetails`; unset, the menu has no such entry. A URL without `{pv}` or with another scheme stops the server at startup. |
-| `CANOPY_HOST_SECTIONS_FILE` | unset | A JSON file listing the sections the embedding host adds to the viewer's sidebar, between the collections and Tools: an array of at most 8 `{"id", "label", "url"}` objects. `id` matches `[a-z0-9][a-z0-9-]{0,31}` and is unique, `label` has 1 to 40 characters, and `url` is an absolute path on the origin that serves the viewer (one leading `/`; no scheme, `//`, backslash or whitespace). The host serves that path, which need not lie below `CANOPY_URL_PREFIX`; see *Host sidebar sections* below. Handed to the viewer as `config.json`'s `hostSections`; unset, the key is absent. A named file that is missing, is not JSON or breaks one of these rules stops the server at startup. |
+| `CANOPY_HOST_SECTIONS_FILE` | unset | A JSON file listing the sections the embedding host adds to the viewer's sidebar, between the collections and Tools: an array of at most 8 `{"id", "label", "url"}` objects. `id` matches `[a-z0-9][a-z0-9-]{0,31}` and is unique, `label` has 1 to 40 characters, and `url` is an absolute path on the origin that serves the viewer (one leading `/`; no scheme, `//`, backslash or whitespace). An entry may also carry `"annotates": "drafts"`: it then adds no section and its `url` answers what the host knows about the drafts. The host serves that path, which need not lie below `CANOPY_URL_PREFIX`; see *Host sidebar sections* below. Handed to the viewer as `config.json`'s `hostSections`; unset, the key is absent. A named file that is missing, is not JSON or breaks one of these rules stops the server at startup. |
 | `CANOPY_AUTHORING` | `1` | `0` takes the authoring tools off the server. |
 | `CANOPY_PUSH_DIR` | unset | Where `request_push` writes its bundles, one directory per request. Unset means the tool answers `push_unavailable`. |
 | `CANOPY_CACHE_DIR` | `<CANOPY_DRAFTS_DIR>/.cache` | Where the server keeps its listing of the screens between runs, one small file per store, so a restart does not read every screen again. Nothing is written into the library. A directory that cannot be written costs only that: the listing is then kept in memory. |
@@ -139,12 +139,14 @@ what a section holds.
 | `id` | `[a-z0-9][a-z0-9-]{0,31}`, unique in the file. |
 | `label` | The section's heading, 1 to 40 characters. |
 | `url` | An absolute path on the origin that serves the viewer: one leading `/`, no scheme, no `//`, no backslash, no whitespace. The host serves it; it need not lie below `CANOPY_URL_PREFIX`. |
+| `annotates` | Optional; its one value is `"drafts"`. The entry then adds no section: its `url` answers what the host knows about the drafts, see *Notes on the drafts* below. Any other value stops the server at startup. |
 
-The file holds at most 8 sections and no other keys. `config.json` then
-carries them, in file order, as `hostSections: [{id, label, url}]`; with the
-variable unset the key is absent and the sidebar is as it was.
+The file holds at most 8 entries and no other keys. `config.json` then
+carries them, in file order, as `hostSections: [{id, label, url}]`, with
+`annotates` on the entries that give it; with the variable unset the key is
+absent and the sidebar is as it was.
 
-For each section the viewer sends `GET <url>` from the page (same origin, with
+For each section (an entry without `annotates`) the viewer sends `GET <url>` from the page (same origin, with
 the page's credentials, `Accept: application/json`, `cache: no-store`) when
 the sidebar mounts and when the user refreshes the section. The host answers
 
@@ -170,6 +172,54 @@ The section sits after the collections and before Tools. While the answer is
 on its way it reads "Loading", an empty list shows the `note` or "Nothing
 here", and a failed request or a body of another shape reads "Could not load"
 and leaves the rest of the sidebar as it is.
+
+### Notes on the drafts
+
+The viewer lists the screens of the draft store in a *Drafts* section, first
+in the sidebar, each with a "Draft" chip. A host that tracks more about a
+draft, such as a request to take it into the library, names one entry with
+`annotates`:
+
+```json
+[{ "id": "proposals", "label": "Proposals", "url": "/panel/proposals/drafts", "annotates": "drafts" }]
+```
+
+The viewer sends the same `GET <url>` as for a section: when the page loads,
+when the set of drafts changes, when the user refreshes the Drafts section,
+when the window is looked at again, and twice a minute while it is on screen.
+The host answers
+
+```json
+{
+  "items": [
+    {
+      "screen": "drafts/beam-status",
+      "state": "In review",
+      "detail": "Panels › diagnostics",
+      "href": "https://example.org/requests/41",
+      "hrefLabel": "Open request !41",
+      "summary": "Proposed by alice for Panels › diagnostics. It joins the library when a maintainer merges the request."
+    }
+  ],
+  "draftSummary": "Ask the agent to propose it when it is ready for the library."
+}
+```
+
+- `items` is required. Each item needs `screen`, the draft's screen id
+  (`drafts/<id>`, the id being the one the authoring tools use), and `state`,
+  the chip's text of 1 to 24 characters. An item that names no listed draft is
+  ignored, and the first item of a screen wins.
+- `detail` (1 to 200 characters) is the row's second line. `href` is an
+  optional `http(s)` URL, opened in a new browser tab from the row and from
+  the strip above the open draft; `hrefLabel` (1 to 60 characters) names it,
+  "Open the review request" otherwise. `summary` (1 to 300 characters) is the
+  sentence of that strip.
+- `draftSummary` (1 to 300 characters) is the strip's sentence for a draft
+  without an item; "Only in the draft store." otherwise.
+- The viewer keeps at most 200 items and renders every value as text.
+
+Only the first entry with `annotates` is read. A failed request or a body of
+another shape leaves every draft a plain "Draft" and shows no error.
 
 ## Tools
 

@@ -87,6 +87,8 @@ def test_a_named_file_that_is_missing_stops_the_server(tmp_path: Path) -> None:
         (["proposals"], "exactly the keys"),
         ([{"id": "proposals", "label": "Proposals"}], "exactly the keys"),
         ([{**SECTION, "icon": "star"}], "exactly the keys"),
+        ([{**SECTION, "annotates": "drafts", "icon": "star"}], "exactly the keys"),
+        ([{"id": "proposals", "label": "Proposals", "annotates": "drafts"}], "exactly the keys"),
         ([SECTION, SECTION], "used twice"),
     ],
 )
@@ -129,3 +131,20 @@ def test_a_label_outside_its_bounds_stops_the_server(tmp_path: Path, label: Any)
 def test_a_url_off_the_viewers_origin_stops_the_server(tmp_path: Path, url: Any) -> None:
     with pytest.raises(ValidationError, match="CANOPY_HOST_SECTIONS_FILE.*url"):
         Settings(host_sections_file=_file(tmp_path, [{**SECTION, "url": url}]))
+
+
+def test_an_entry_that_annotates_the_drafts_is_passed_through(tmp_path: Path) -> None:
+    sections = [
+        {**SECTION, "url": "/panel/proposals/drafts", "annotates": "drafts"},
+        {"id": "reviews", "label": "Reviews", "url": "/panel/reviews"},
+    ]
+    settings = Settings(host_sections_file=_file(tmp_path, sections))
+    assert list(settings.host_sections) == sections
+    assert viewer_config(settings)["hostSections"] == sections
+    assert "annotates" not in viewer_config(settings)["hostSections"][1]
+
+
+@pytest.mark.parametrize("annotates", ["library", "Drafts", "", " drafts", None, True, 7, ["drafts"]])
+def test_annotating_anything_but_the_drafts_stops_the_server(tmp_path: Path, annotates: Any) -> None:
+    with pytest.raises(ValidationError, match="CANOPY_HOST_SECTIONS_FILE.*annotates"):
+        Settings(host_sections_file=_file(tmp_path, [{**SECTION, "annotates": annotates}]))
