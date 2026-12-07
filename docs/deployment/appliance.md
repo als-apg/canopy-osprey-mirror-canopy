@@ -199,6 +199,14 @@ not produce it. The file is read again on every request and served with an
 ETag over its bytes and `Cache-Control: no-cache`. When the variable is unset
 or the file is absent the route answers 404: no catalog, not an empty one.
 
+The catalog is also the PV directory of the agent tools. With a usable catalog
+(a non-empty JSON array of strings) `search_pvs` matches its pattern against the
+catalog and `check` looks every PV name up in it; neither asks Raccoon, so DATA
+need not mount Raccoon and the read key needs no `raccoon` scope. A name the
+catalog does not list is an `unknown_pv` warning, as it is from Raccoon; a
+field of a listed channel (`NAME.DESC`) counts as known. Without a usable
+catalog the tools ask Raccoon.
+
 ### Checks
 
 | Variable | Default | Meaning |

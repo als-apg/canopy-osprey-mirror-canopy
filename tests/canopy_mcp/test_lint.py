@@ -249,6 +249,75 @@ async def test_y_channels_reach_raccoon(httpx_mock, client):
     assert skipped == []
 
 
+# --- pvs: the channel catalog as the directory --------------------------------
+
+
+def _with_catalog(tmp_path, payload):
+    path = tmp_path / "channels.json"
+    path.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    settings = Settings(base_url=BASE, channels_file=path)
+    return settings, make_client(settings)
+
+
+async def test_catalog_answers_the_pv_pass_without_raccoon(httpx_mock, tmp_path):
+    settings, http = _with_catalog(tmp_path, ["SR:C01:BPM1:X", "ca://SR:C01:BPM1:Y"])
+    doc = _doc(
+        _node("a", "pv-label", props={"pv": "SR:C01:BPM1:X"}),
+        _node("b", "pv-label", props={"pv": "pva://SR:C01:BPM1:Y"}),
+        _node("c", "pv-label", props={"pv": "SR:C01:BPM1:X.DESC"}),
+    )
+    result = await check_lint(doc, _catalog(), client=http, settings=settings)
+    assert result.findings == [] and result.skipped == []
+    assert httpx_mock.get_requests() == []
+
+
+async def test_catalog_flags_a_name_it_does_not_list(httpx_mock, tmp_path):
+    settings, http = _with_catalog(tmp_path, ["SR:C01:BPM1:X"])
+    doc = _doc(
+        _node("a", "pv-label", props={"pv": "SR:C01:BPM1:X"}),
+        _node("b", "pv-label", props={"pv": "NO:PE"}),
+        _node("c", "pv-label", props={"pv": "ca://NO:PE"}),
+        _node("d", "pv-label", props={"pv": "NO:PE.DESC"}),
+        _node("e", "pv-label", props={"pv": "SR:C01:BPM*"}),
+    )
+    result = await check_lint(doc, _catalog(), client=http, settings=settings)
+    assert _codes(result.findings) == [
+        ("e", "pv_not_checkable", "warning"),
+        ("b", "unknown_pv", "warning"),
+        ("c", "unknown_pv", "warning"),
+        ("d", "unknown_pv", "warning"),
+    ]
+    assert result.findings[1].message == "PV 'NO:PE' is not in the PV directory"
+    assert result.findings[1].path == "/root/children/1/props/pv"
+    assert result.skipped == []
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("payload", [None, "not json", {"names": ["NO:PE"]}, ["NO:PE", 3], []])
+async def test_missing_or_malformed_catalog_falls_back_to_raccoon(httpx_mock, tmp_path, payload):
+    if payload is None:
+        settings = Settings(base_url=BASE, channels_file=tmp_path / "absent.json")
+        http = make_client(settings)
+    else:
+        settings, http = _with_catalog(tmp_path, payload)
+    httpx_mock.add_response(url=URL, method="POST", json={"known": [], "unknown": ["NO:PE"]})
+    doc = _doc(_node("b", "pv-label", props={"pv": "NO:PE"}))
+    result = await check_lint(doc, _catalog(), client=http, settings=settings)
+    assert _codes(result.findings) == [("b", "unknown_pv", "warning")]
+    assert result.skipped == []
+    assert json.loads(httpx_mock.get_requests()[0].content) == {"pvs": ["NO:PE"]}
+
+
+async def test_malformed_catalog_keeps_the_raccoon_skip(httpx_mock, tmp_path):
+    settings, http = _with_catalog(tmp_path, "not json")
+    httpx_mock.add_response(url=URL, method="POST", status_code=403, json={"code": "insufficient_module_access"})
+    result = await check_lint(
+        _doc(_node("b", "pv-label", props={"pv": "NO:PE"})), _catalog(), client=http, settings=settings
+    )
+    assert result.findings == []
+    assert result.skipped == [{"check": "raccoon", "reason": "insufficient_module_access"}]
+
+
 # --- pvs: raccoon transport -------------------------------------------------
 
 

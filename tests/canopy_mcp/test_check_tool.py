@@ -235,6 +235,33 @@ async def test_raccoon_outage_is_reported_in_skipped(httpx_mock: HTTPXMock, clie
     assert result.lint == []
 
 
+async def test_channel_catalog_is_the_directory_and_nothing_is_skipped(httpx_mock: HTTPXMock, client, store, tmp_path):
+    channels = tmp_path / "channels.json"
+    channels.write_text(json.dumps(["SR:C01:BPM1:X"]))
+    doc = _doc(_node("ok", "pv-label", {"pv": "SR:C01:BPM1:X"}), _node("bad", "pv-label", {"pv": "NO:SUCH:PV"}))
+    result = await run_check(
+        doc, store=store, catalog=_catalog(), client=client, settings=Settings(base_url=BASE, channels_file=channels)
+    )
+    assert _keys(result.to_dict()["lint"]) == {("bad", "unknown_pv", "/root/children/1/props/pv")}
+    assert result.skipped == []
+    assert httpx_mock.get_requests() == []
+
+
+async def test_malformed_channel_catalog_leaves_the_check_to_raccoon(httpx_mock: HTTPXMock, client, store, tmp_path):
+    channels = tmp_path / "channels.json"
+    channels.write_text("not json")
+    httpx_mock.add_response(method="POST", url=RACCOON, status_code=403, json={"code": "insufficient_module_access"})
+    result = await run_check(
+        _doc(_node("lbl", "pv-label", {"pv": "A:B"})),
+        store=store,
+        catalog=_catalog(),
+        client=client,
+        settings=Settings(base_url=BASE, channels_file=channels),
+    )
+    assert result.skipped == [{"check": "raccoon", "reason": "insufficient_module_access"}]
+    assert result.lint == []
+
+
 async def test_stored_draft_is_read_and_refs_carry_doc_id(store, client):
     """draft_id alone: the stored draft is checked; a finding in an embedded screen names its document."""
     result = (await run_check(draft_id="a/top", store=store, catalog=_catalog(), client=client)).to_dict()
