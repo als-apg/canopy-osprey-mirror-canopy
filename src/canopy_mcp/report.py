@@ -201,7 +201,8 @@ def _declared_macros(doc: Any) -> list[dict[str, Any]]:
 
 
 def _url_macro(name: str) -> bool:
-    return not is_reserved_macro(name)
+    """Whether a URL may set macro ``name``: not a name the viewer keeps, and not a built-in (``DID``, ``DNAME``)."""
+    return not is_reserved_macro(name) and name not in screens.BUILT_IN_MACROS
 
 
 def _parse(data: bytes) -> tuple[Any, str | None]:
@@ -372,18 +373,22 @@ def _node_rows(
                     }
                 )
             elif action.get("type") == OPEN_DISPLAY_ACTION and isinstance(action.get("file"), str):
+                # The screen the action opens: its file read with the action's own macro list over the node's.
+                listed = action.get("macros")
+                handed = screens.child_macros(node["macros"], listed if isinstance(listed, dict) else None)
+                target_file = screens.substitute(action["file"], handed)
                 found = resolve(
                     f"{ROOT_DIR}{node['screen']}{SCREEN_SUFFIX}",
                     (),
-                    action["file"],
+                    target_file,
                     served_at=served_at,
                     listing=listing,
                 )
                 rows["openDisplays"].append(
-                    {**under_top, "file": action["file"], "target": found.draft_id, "hidden": node["hidden"]}
+                    {**under_top, "file": target_file, "target": found.draft_id, "hidden": node["hidden"]}
                 )
                 if not found.ok:
-                    unresolved_refs.append({"kind": OPEN_DISPLAY_ACTION, **where, "file": action["file"]})
+                    unresolved_refs.append({"kind": OPEN_DISPLAY_ACTION, **where, "file": target_file})
         if node["type"] in COMMAND_BUTTON_TYPES:
             rows["commandButtons"].append({**under_top, "hidden": node["hidden"]})
         if node["unresolvedMacro"]:

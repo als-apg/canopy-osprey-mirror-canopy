@@ -155,7 +155,7 @@ def test_write_not_relayed_on_control_types(ntype: str) -> None:
     assert (f.code, f.severity, f.node_id, f.path) == ("write_not_relayed", "warning", "w-1", "/root/children/0/type")
 
 
-def test_write_capable_type_set_is_exactly_the_eight() -> None:
+def test_write_capable_type_set_is_exactly_the_nine() -> None:
     assert WRITE_CAPABLE_TYPES == {
         "pv-button",
         "pv-toggle",
@@ -165,6 +165,7 @@ def test_write_capable_type_set_is_exactly_the_eight() -> None:
         "pv-enum-combobox",
         "pv-spinbox",
         "pv-radio-group",
+        "pv-scrollbar",
     }
 
 

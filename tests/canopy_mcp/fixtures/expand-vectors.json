@@ -17,8 +17,10 @@
     "pv-label",
     "pv-led",
     "pv-meter",
+    "pv-multi-state-led",
     "pv-progress-bar",
     "pv-radio-group",
+    "pv-scrollbar",
     "pv-slider",
     "pv-spinbox",
     "pv-tabs",
@@ -32,6 +34,7 @@
     "related-display-button",
     "scroll-area",
     "shell-command-button",
+    "strip-chart",
     "tabs",
     "text-label",
     "waveform-plot",
@@ -305,7 +308,7 @@
             "props": {
               "file": "${LEAFNAME}.screen.json",
               "macros": {
-                "DEV": "SR:BPM:7",
+                "DEV": "${P}:7",
                 "OVR": "node"
               }
             },
@@ -518,7 +521,7 @@
             "props": {
               "file": "sub/mid.screen.json",
               "macros": {
-                "DEV": "Q7"
+                "DEV": "Q${N}"
               }
             },
             "ruleChannels": [],
@@ -738,7 +741,7 @@
             "props": {
               "file": "sub/mid.screen.json",
               "macros": {
-                "DEV": "Q7"
+                "DEV": "Q${N}"
               }
             },
             "ruleChannels": [],

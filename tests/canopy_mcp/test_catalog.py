@@ -28,7 +28,7 @@ IR_MAP_FIXTURE = FIXTURES / "ir-map.json"
 #: The verbatim types of the fixture ir-map: undocumented until a spec gives them a prop schema.
 VERBATIM = {
     "arc", "ellipse", "group", "line", "polygon", "rectangle", "pv-gauge", "pv-meter", "pv-radio-group",
-    "pv-spinbox", "pv-tabs", "pv-tank", "pv-thermometer", "pv-toggle",
+    "pv-spinbox", "pv-tabs", "pv-tank", "pv-thermometer", "pv-toggle", "pv-multi-state-led", "pv-scrollbar", "strip-chart",
 }  # fmt: skip
 
 PV_LED_SCHEMA = {
@@ -184,7 +184,7 @@ def test_placeholder_entry():
 
 async def test_load_catalog_end_to_end(settings):
     catalog = await load_catalog(settings)
-    assert len(catalog.entries) == 38 + 1
+    assert len(catalog.entries) == 41 + 1
     assert all(e.prop_schema is None for e in catalog.entries.values())
 
 
@@ -246,7 +246,7 @@ def unstaged(monkeypatch, tmp_path) -> None:
 
 async def test_list_widgets_tool(loaded, staged):
     result = await widget_tools.list_widgets()
-    assert result["total"] == 39
+    assert result["total"] == 42
     by_type = {w["type"]: w for w in result["widgets"]}
     assert set(by_type) == set(loaded.entries)
     assert by_type["pv-tank"]["undocumented"] is True
@@ -258,7 +258,7 @@ async def test_list_widgets_tool(loaded, staged):
 
 async def test_list_widgets_without_a_spec_carries_a_note(loaded, unstaged):
     result = await widget_tools.list_widgets()
-    assert result["total"] == 39
+    assert result["total"] == 42
     assert all(w["displayName"] for w in result["widgets"])
     assert result["note"]["code"] == "spec_unavailable"
     assert result["note"]["message"]
