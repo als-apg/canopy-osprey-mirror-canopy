@@ -15,7 +15,8 @@ an explicit environment. Two rules hold for every variable:
 """
 
 import re
-from typing import Literal
+import json
+from typing import Any, Literal
 from pathlib import Path
 from functools import lru_cache
 
@@ -46,6 +47,12 @@ HOST_STYLESHEET_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A
 URL_PREFIX_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
 #: One ``CANOPY_PROXY_MARK_HEADERS`` entry: an HTTP header name.
 HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+
+#: The ``id`` of one ``CANOPY_HOST_SECTIONS_FILE`` entry.
+HOST_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+#: How many sections the file may list, and how long a section's label may be.
+HOST_SECTIONS_MAX = 8
+HOST_SECTION_LABEL_MAX = 40
 
 # Variables that keep failing on an empty value instead of falling back to the default.
 _EMPTY_IS_AN_ERROR = frozenset({"base_url", "drafts_dir", "pv_mode"})
@@ -154,6 +161,10 @@ class Settings(BaseSettings):
     # The deployment's color scheme file, the one canopy.core.color_scheme serves;
     # set, ``convert_legacy`` overwrites only with conversions made against it.
     theme_file: Path | None = None
+    # JSON file listing the sections the embedding host adds to the viewer's
+    # sidebar (config.json ``hostSections``), each ``{id, label, url}``; the
+    # host serves each ``url``. Read once, here; read it from ``host_sections``.
+    host_sections_file: Path | None = None
 
     # --- the shared screen library: saved views, collections, workspace, push ---
 
@@ -181,6 +192,7 @@ class Settings(BaseSettings):
 
     _write_api_key: str = PrivateAttr(default="")
     _elog_write_api_key: str = PrivateAttr(default="")
+    _host_sections: tuple[dict[str, str], ...] = PrivateAttr(default=())
 
     @field_validator("*", mode="before")
     @classmethod
@@ -270,6 +282,14 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _read_the_host_sections_file(self) -> "Settings":
+        # A file that is named must supply the sections: one that is missing or
+        # malformed stops the server here instead of serving a sidebar without them.
+        if self.host_sections_file is not None:
+            self._host_sections = read_host_sections(self.host_sections_file)
+        return self
+
+    @model_validator(mode="after")
     def _refuse_a_relay_without_its_secrets(self) -> "Settings":
         if self.put_relay:
             if self.write_api_key_file is None:
@@ -317,6 +337,11 @@ class Settings(BaseSettings):
         return ("x-forwarded-prefix", *(name.lower() for name in self.proxy_mark_headers.split()))
 
     @property
+    def host_sections(self) -> tuple[dict[str, str], ...]:
+        """The sections of ``host_sections_file`` in file order, each ``{id, label, url}``; empty when unset."""
+        return self._host_sections
+
+    @property
     def library_ignored_name_set(self) -> frozenset[str]:
         """The ``library_ignored_names`` entries, case-folded; empty when the setting is."""
         return parse_name_list(self.library_ignored_names)
@@ -340,6 +365,58 @@ class Settings(BaseSettings):
 def parse_name_list(text: str) -> frozenset[str]:
     """A whitespace-separated list of names as a set of their case-folded forms."""
     return frozenset(name.casefold() for name in text.split())
+
+
+def _is_host_path(url: str) -> bool:
+    """Whether ``url`` is an absolute path on the page's own origin and nothing a browser reads otherwise."""
+    if not url.startswith("/") or "//" in url or "\\" in url:
+        return False
+    # A browser drops tabs and newlines from a URL before reading it.
+    return not any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in url)
+
+
+def read_host_sections(path: Path) -> tuple[dict[str, str], ...]:
+    """The sections ``CANOPY_HOST_SECTIONS_FILE`` lists, checked; raises ``ValueError`` naming the fault.
+
+    The file is a JSON array of at most :data:`HOST_SECTIONS_MAX` objects with
+    exactly the keys ``id`` (:data:`HOST_SECTION_ID_RE`, unique), ``label`` (1 to
+    :data:`HOST_SECTION_LABEL_MAX` characters) and ``url``: an absolute path on
+    the origin that serves the viewer (one leading ``/``; no scheme, ``//``,
+    backslash, whitespace or control character). The host serves that path; it
+    need not lie below ``CANOPY_URL_PREFIX``.
+    """
+    name = "CANOPY_HOST_SECTIONS_FILE"
+    try:
+        raw: Any = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"{name} {str(path)!r} cannot be read ({error.strerror or error})") from error
+    except ValueError as error:
+        raise ValueError(f"{name} {str(path)!r} is not JSON ({error})") from error
+    if not isinstance(raw, list):
+        raise ValueError(f"{name} {str(path)!r} must hold a JSON array of sections")
+    if len(raw) > HOST_SECTIONS_MAX:
+        raise ValueError(f"{name} {str(path)!r} lists {len(raw)} sections; at most {HOST_SECTIONS_MAX} are allowed")
+    sections: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"{name} {str(path)!r} section {index}"
+        if not isinstance(entry, dict) or set(entry) != {"id", "label", "url"}:
+            raise ValueError(f"{where} must be an object with exactly the keys id, label and url")
+        section_id, label, url = entry["id"], entry["label"], entry["url"]
+        if not isinstance(section_id, str) or HOST_SECTION_ID_RE.fullmatch(section_id) is None:
+            raise ValueError(f"{where}: id {section_id!r} does not match {HOST_SECTION_ID_RE.pattern}")
+        if section_id in seen:
+            raise ValueError(f"{where}: id {section_id!r} is used twice")
+        if not isinstance(label, str) or not label.strip() or len(label) > HOST_SECTION_LABEL_MAX:
+            raise ValueError(f"{where}: label {label!r} is not a text of 1 to {HOST_SECTION_LABEL_MAX} characters")
+        if not isinstance(url, str) or not _is_host_path(url):
+            raise ValueError(
+                f"{where}: url {url!r} is not an absolute path on the viewer's own origin "
+                "(one leading '/', no scheme, '//', backslash or whitespace)"
+            )
+        seen.add(section_id)
+        sections.append({"id": section_id, "label": label, "url": url})
+    return tuple(sections)
 
 
 @lru_cache

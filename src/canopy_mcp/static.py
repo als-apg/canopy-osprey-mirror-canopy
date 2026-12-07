@@ -144,6 +144,9 @@ def viewer_config(settings: Settings) -> dict[str, Any]:
       ``asked`` it asks either way); ``home`` the configured home screen;
     * ``pvDetails`` (``CANOPY_PV_DETAILS_URL``): the page about one PV that a
       PV's menu opens, omitted when unset;
+    * ``hostSections`` (``CANOPY_HOST_SECTIONS_FILE``): the sections the
+      embedding host adds to the viewer's sidebar, each ``{id, label, url}``
+      in file order, omitted when there are none;
     * each tool of :func:`configured_tools` as ``{path, query}``, ``query``
       being its default query;
     * ``colorScheme``: the flat scheme plus ``meta`` this server sees
@@ -166,6 +169,8 @@ def viewer_config(settings: Settings) -> dict[str, Any]:
         config["home"] = {"screen": settings.home_screen}
     if settings.pv_details_url is not None:
         config["pvDetails"] = {"url": settings.pv_details_url}
+    if settings.host_sections:
+        config["hostSections"] = [dict(section) for section in settings.host_sections]
     for tool in configured_tools(settings):
         config[tool] = {"path": TOOL_PAGES[tool][1], "query": _default_query(settings, tool)}
     flat = get_color_scheme().flat_json
