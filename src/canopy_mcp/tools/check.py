@@ -9,7 +9,8 @@ copy is not read. The result groups findings by pass:
   without one, a single ``spec_unavailable`` warning and no prop lint;
 * ``semantic`` -- the semantic pass plus draft-ref and image-ref resolution
   (:mod:`canopy_mcp.check.semantic`, :mod:`canopy_mcp.check.refs`);
-* ``lint`` -- catalog props, in-process Formula Engine formulas and Raccoon PV lookup
+* ``lint`` -- catalog props, in-process Formula Engine formulas and PV name lookup
+  (the channel catalog when the deployment has one, otherwise Raccoon)
   (:mod:`canopy_mcp.check.lint`);
 * ``skipped`` -- checks that could not run, e.g. ``{check: 'raccoon', reason}``.
 
@@ -147,7 +148,10 @@ async def check(screen: dict[str, Any] | None = None, draft_id: str | None = Non
     ``code``, ``path`` (JSON pointer), ``severity``, ``message`` and, for a node
     inside an embedded screen, ``docId``. ``skipped`` lists checks that could
     not run (e.g. the PV directory was unreachable), so an empty finding list
-    there is not proof the PVs exist. Errors block saving; warnings do not.
+    there is not proof the PVs exist. With nothing skipped, every PV name was
+    looked up in the deployment's PV directory (its channel catalog, or the
+    backend's directory service) and a name it does not hold is an
+    ``unknown_pv`` warning. Errors block saving; warnings do not.
 
     An ``unresolved_ref`` warning also carries ``kind`` (``screen`` for an
     ``embedded-display``/``open_display`` ref, ``image`` for ``image-view.src``

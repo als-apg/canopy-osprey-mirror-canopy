@@ -1,8 +1,10 @@
-"""PV tools: read one PV through Hare and search PV names through Raccoon.
+"""PV tools: read one PV through Hare and search PV names in the name directory.
 
-Both are read-only; nothing here ever writes a PV. ``search_pvs`` never raises:
-a directory outage must not stop the agent from building a panel, so any
-failure comes back as an entry in ``skipped`` in the same shape the lint
+The directory is the channel catalog ``CANOPY_CHANNELS_FILE`` names when the
+deployment has a usable one, otherwise Raccoon (:mod:`canopy_mcp.pv_names`).
+Both tools are read-only; nothing here ever writes a PV. ``search_pvs`` never
+raises: a directory outage must not stop the agent from building a panel, so
+any failure comes back as an entry in ``skipped`` in the same shape the lint
 tool uses.
 """
 
@@ -14,9 +16,13 @@ import httpx
 from fastmcp.exceptions import ToolError
 
 from canopy_mcp.client import make_client, error_reason
+from canopy_mcp.config import get_settings
 from canopy_mcp.server import mcp
+from canopy_mcp.pv_names import name_catalog
 
 TIMEOUT_S = 10.0
+# The most names one search returns; a wider pattern is cut here and says so.
+SEARCH_LIMIT = 1000
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -81,13 +87,28 @@ async def read_pv(name: str, describe: bool = False) -> dict[str, Any]:
 
 @mcp.tool
 async def search_pvs(pattern: str) -> dict[str, Any]:
-    """Search the PV directory (Raccoon) for names matching a glob-style pattern, e.g. ``SR:C01:*``.
+    """Search the PV directory for names matching a glob-style pattern, e.g. ``SR:C01:*``.
 
-    Returns ``{"names": [...], "skipped": [...]}``. If the directory is unavailable
-    the call does not fail: ``names`` is empty and ``skipped`` says why, so an empty
-    result is not proof a PV does not exist. A name from here, or one you guessed,
-    should be confirmed with ``read_pv`` before you use it.
+    ``*`` stands for any run of characters and ``?`` for one; the match is
+    case-sensitive and covers the whole name, so use ``*BPM*`` to find a part.
+
+    Returns ``{"names": [...], "skipped": [...]}``. A deployment with a channel
+    catalog answers from it: ``skipped`` is empty, the catalog lists every
+    channel the deployment has, and at most 1000 names come back; a wider
+    pattern also returns ``"truncated": true`` and ``"total"``, so narrow it.
+    Otherwise the backend's directory service is asked, and if it is
+    unavailable the call does not fail: ``names`` is empty and ``skipped`` says
+    why, so an empty result is then not proof a PV does not exist. A name from
+    here, or one you guessed, should be confirmed with ``read_pv`` before you
+    use it.
     """
+    catalog = name_catalog(get_settings())
+    if catalog is not None:
+        found = catalog.search(pattern)
+        result: dict[str, Any] = {"names": found[:SEARCH_LIMIT], "skipped": []}
+        if len(found) > SEARCH_LIMIT:
+            result.update(truncated=True, total=len(found))
+        return result
     try:
         async with make_client(timeout=TIMEOUT_S) as client:
             response = await client.get("/raccoon/v1/pvs", params={"pattern": pattern})

@@ -1,5 +1,7 @@
 """read_pv and search_pvs against a mocked canopy backend (pytest-httpx)."""
 
+import json
+
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
@@ -7,14 +9,20 @@ from fastmcp.exceptions import ToolError
 
 from canopy_mcp.client import API_KEY_HEADER
 from canopy_mcp.config import get_settings
-from canopy_mcp.tools.pvs import read_pv, search_pvs
+from canopy_mcp.tools.pvs import SEARCH_LIMIT, read_pv, search_pvs
 
 BASE = "http://canopy-api:8000"
 
 
 @pytest.fixture(autouse=True)
 def backend_env(monkeypatch):
-    for name in ("CANOPY_DRAFTS_DIR", "CANOPY_VIEWER_DIST", "CANOPY_PANEL_ID", "CANOPY_PV_MODE"):
+    for name in (
+        "CANOPY_DRAFTS_DIR",
+        "CANOPY_VIEWER_DIST",
+        "CANOPY_PANEL_ID",
+        "CANOPY_PV_MODE",
+        "CANOPY_CHANNELS_FILE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CANOPY_BASE_URL", BASE)
     monkeypatch.setenv("CANOPY_API_KEY", "read-key")
@@ -192,3 +200,60 @@ async def test_search_pvs_malformed_body_is_skipped(httpx_mock: HTTPXMock):
 
 def test_search_pvs_description_tells_agent_to_confirm_with_read_pv():
     assert "read_pv" in (search_pvs.__doc__ or "")
+
+
+# --- search_pvs: the channel catalog as the directory -------------------------
+
+
+@pytest.fixture
+def channels_file(tmp_path, monkeypatch):
+    """A path ``CANOPY_CHANNELS_FILE`` names; the test writes what it holds."""
+    path = tmp_path / "channels.json"
+    monkeypatch.setenv("CANOPY_CHANNELS_FILE", str(path))
+    get_settings.cache_clear()
+    return path
+
+
+async def test_search_pvs_answers_from_the_catalog_without_asking_raccoon(httpx_mock: HTTPXMock, channels_file):
+    channels_file.write_text(json.dumps(["SR:C01:BPM1:X", "SR:C01:BPM1:Y", "pva://SR:C02:BPM1:X"]))
+
+    assert await search_pvs("SR:C01:*") == {"names": ["SR:C01:BPM1:X", "SR:C01:BPM1:Y"], "skipped": []}
+    assert await search_pvs("*:BPM1:X") == {"names": ["SR:C01:BPM1:X", "SR:C02:BPM1:X"], "skipped": []}
+    assert await search_pvs("sr:c01:*") == {"names": [], "skipped": []}
+    assert httpx_mock.get_requests() == []
+
+
+async def test_search_pvs_cuts_a_wide_catalog_result_and_says_so(channels_file):
+    channels_file.write_text(json.dumps([f"SR:C01:BPM{i}:X" for i in range(SEARCH_LIMIT + 5)]))
+
+    result = await search_pvs("SR:*")
+
+    assert len(result["names"]) == SEARCH_LIMIT
+    assert result["names"][0] == "SR:C01:BPM0:X"
+    assert result["skipped"] == []
+    assert result["truncated"] is True
+    assert result["total"] == SEARCH_LIMIT + 5
+
+
+@pytest.mark.parametrize("payload", [None, "not json", '{"names": ["SR:C01:BPM1:X"]}', '["SR:C01:BPM1:X", 3]', "[]"])
+async def test_search_pvs_asks_raccoon_when_the_catalog_is_missing_or_malformed(
+    httpx_mock: HTTPXMock, channels_file, payload
+):
+    if payload is not None:
+        channels_file.write_text(payload)
+    httpx_mock.add_response(
+        method="GET", url=f"{BASE}/raccoon/v1/pvs?pattern=SR%3AC01%3A%2A", json={"names": ["SR:C01:BPM1:X"]}
+    )
+
+    assert await search_pvs("SR:C01:*") == {"names": ["SR:C01:BPM1:X"], "skipped": []}
+
+
+async def test_search_pvs_reports_a_raccoon_refusal_when_the_catalog_is_malformed(httpx_mock: HTTPXMock, channels_file):
+    channels_file.write_text("not json")
+    httpx_mock.add_response(status_code=403, json={"code": "insufficient_module_access", "detail": "no raccoon scope"})
+
+    result = await search_pvs("SR:*")
+
+    assert result["names"] == []
+    assert result["skipped"][0]["check"] == "raccoon"
+    assert "insufficient_module_access" in result["skipped"][0]["reason"]

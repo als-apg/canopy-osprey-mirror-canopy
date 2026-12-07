@@ -17,7 +17,10 @@ Four passes, each tolerant of malformed input (the schema pass reports it):
   missing spec once, as ``spec_unavailable``).
 * **formulas** — every ``formulas[]`` entry parsed in-process by the Formula Engine
   (:mod:`canopy_mcp.formulas`); a parse failure is error ``invalid_formula``.
-* **pvs** — PV names asked of Raccoon (``POST /raccoon/v1/pvs/validate``):
+* **pvs** — PV names asked of the name directory: the channel catalog
+  ``CANOPY_CHANNELS_FILE`` names when the deployment has a usable one
+  (:mod:`canopy_mcp.pv_names`), otherwise Raccoon
+  (``POST /raccoon/v1/pvs/validate``). The names are
   the formula bindings, and for every node the renderer mounts the channels its
   props name (:mod:`canopy_mcp.channels`), its rule PVs and its ``write_pv``
   actions. Nodes under an ``embedded-display``, an ``unknown-widget`` or an
@@ -25,9 +28,11 @@ Four passes, each tolerant of malformed input (the schema pass reports it):
   PVs and ``write_pv`` actions are read. Statically hidden nodes are read.
   Names with macros (``${``) or ``loc://``/``formula://`` are not machine PVs and are
   dropped; ``ca://``/``pva://`` are stripped; names containing any of
-  ``% * ? ( | [`` are warning ``pv_not_checkable`` and never sent (one such name
-  makes Raccoon reject the whole batch). A name Raccoon lists in ``unknown`` is
-  warning ``unknown_pv`` on each node that uses it. If Raccoon cannot answer
+  ``% * ? ( | [`` are warning ``pv_not_checkable`` and never looked up (one such
+  name makes Raccoon reject the whole batch). A name the directory does not
+  know is warning ``unknown_pv`` on each node that uses it; the catalog also
+  knows a field of a channel it lists (``NAME.DESC``). With a catalog Raccoon
+  is not asked and nothing is skipped. Without one, if Raccoon cannot answer
   (non-2xx, connection error, timeout) the pass reports
   ``{check: 'raccoon', reason}`` in ``skipped`` and no per-node PV finding —
   never a pass that was not verified.
@@ -49,15 +54,10 @@ from jsonschema import Draft7Validator
 
 from canopy_mcp import formulas
 from canopy_mcp.client import error_reason, borrowed_client
-from canopy_mcp.config import Settings
+from canopy_mcp.config import Settings, get_settings
 from canopy_mcp.catalog import Catalog
-from canopy_mcp.channels import (
-    LOC_PREFIX,
-    FORMULA_PREFIX,
-    WRITE_PV_ACTION,
-    iter_channels,
-    mounts_children,
-)
+from canopy_mcp.channels import WRITE_PV_ACTION, iter_channels, mounts_children
+from canopy_mcp.pv_names import name_catalog, normalize_pv
 from canopy.core.color_scheme import get_color_scheme
 from canopy_mcp.check.findings import Finding, node_id, pointer
 from canopy_mcp.check.semantic import UNKNOWN_WIDGET_TYPE, iter_nodes, refused_curves
@@ -66,9 +66,6 @@ RACCOON_VALIDATE_PATH = "/raccoon/v1/pvs/validate"
 RACCOON_TIMEOUT_S = 1.5
 RACCOON_BATCH = 10_000
 
-_DROP_CONTAINS = ("${",)
-_DROP_PREFIXES = (LOC_PREFIX, FORMULA_PREFIX)
-_STRIP_PREFIXES = ("ca://", "pva://")
 _NOT_CHECKABLE_CHARS = frozenset("%*?(|[")
 
 Path = tuple[str | int, ...]
@@ -355,18 +352,6 @@ def _iter_pvs(doc: dict[str, Any]) -> Iterator[PvRef]:
                     yield PvRef(name, nid, (*path, "rules", r, "pvs", p, "name"))
 
 
-def normalize_pv(name: str) -> str | None:
-    """The name Raccoon should see, or ``None`` when it is not a machine PV."""
-    name = name.strip()
-    if not name or any(s in name for s in _DROP_CONTAINS) or name.startswith(_DROP_PREFIXES):
-        return None
-    for prefix in _STRIP_PREFIXES:
-        if name.startswith(prefix):
-            name = name[len(prefix) :]
-            break
-    return name or None
-
-
 def is_checkable(name: str) -> bool:
     return not any(ch in _NOT_CHECKABLE_CHARS for ch in name)
 
@@ -399,9 +384,13 @@ async def pv_findings(
     if not by_name:
         return out, []
 
-    unknown, reason = await _ask_raccoon(list(by_name), client=client, settings=settings)
-    if reason is not None:
-        return out, [{"check": "raccoon", "reason": reason}]
+    names = name_catalog(settings or get_settings())
+    if names is not None:
+        unknown = [name for name in by_name if name not in names]
+    else:
+        unknown, reason = await _ask_raccoon(list(by_name), client=client, settings=settings)
+        if reason is not None:
+            return out, [{"check": "raccoon", "reason": reason}]
     for name in unknown:
         for ref in by_name.get(name, []):
             out.append(

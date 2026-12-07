@@ -78,7 +78,7 @@ unset.
 | `CANOPY_VIEWER_DIST` | unset | The built viewer. Its `ir-map.json` is the widget catalog. |
 | `CANOPY_TRACE_DIST` | unset | The built Trace app. Unset means no Trace, correlation or waveform page. |
 | `CANOPY_TRACE_DEFAULT_QUERY`, `CANOPY_CORRELATION_DEFAULT_QUERY`, `CANOPY_WAVEFORM_DEFAULT_QUERY` | empty | The query each tool page opens with when its URL carries none. |
-| `CANOPY_CHANNELS_FILE` | unset | A JSON list of channel names served on `/channels` for Trace's PV autocomplete. Unset or missing means 404. |
+| `CANOPY_CHANNELS_FILE` | unset | A JSON list of channel names: the deployment's channel catalog. It is served on `/channels` for Trace's PV autocomplete (unset or missing means 404), and it is the PV directory of the tools: `search_pvs` and the PV-name check of `check` answer from it and do not ask the backend's directory service (Raccoon). Unset, missing, not a JSON list of strings, or empty, the tools ask Raccoon. |
 | `CANOPY_SPEC_DIR` | `spec/` beside `CANOPY_VIEWER_DIST` | The staged specification: the Screen-IR schemas and the per-widget prop schemas `check` validates against. Without it `check` returns one `spec_unavailable` warning in place of the schema and prop findings, and `list_widgets`, `get_widget` and `get_schema` carry a `spec_unavailable` note. |
 | `CANOPY_BROWSER_SANDBOX` | `0` | `1` launches the screenshot Chromium with its own sandbox. Off by default, because the sandbox needs privileges a container usually lacks. If Chromium cannot start with it, `screenshot` answers unavailable and names this switch. |
 | `CANOPY_THEME_FILE` | unset | The deployment's color scheme file (served to the viewer and the converter). Set, `convert_legacy` overwrites a draft only with conversions made against it. |
@@ -187,7 +187,7 @@ only what is on the operator's screen.
 | `check` | read | Reports schema, semantic, ref and lint findings for a document or a stored screen. |
 | `get_screen` | read | Returns one screen and its rev. |
 | `list_drafts` | read | Lists the drafts, then the library screens, each with its title and first-sentence description. |
-| `search_pvs` | read | Searches the PV directory by a glob pattern. |
+| `search_pvs` | read | Searches the PV directory by a glob pattern: the channel catalog (`CANOPY_CHANNELS_FILE`) when there is one, otherwise Raccoon. |
 | `read_pv` | read | Reads one PV once. |
 | `screenshot` | read | Renders a screen as a PNG. |
 | `list_collections` | read | Lists the collections the viewer offers, with each member checked against this host. |
