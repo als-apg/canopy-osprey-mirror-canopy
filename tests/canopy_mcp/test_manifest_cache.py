@@ -27,9 +27,9 @@ import canopy_mcp.manifest as manifest_module
 from canopy_mcp.app import create_app
 from canopy_mcp.store import (
     DRAFTS,
-    ID_PATTERN,
     SCREEN_SUFFIX,
     DraftStore,
+    id_pattern,
     contained_file,
     summarize_description,
 )
@@ -99,7 +99,7 @@ def tree(tmp_path) -> Path:
     _put(root, "a-list.screen.json", "[1, 2]")
     _put(root, "metadata-list.screen.json", json.dumps({"metadata": ["x"]}))
     _put(root, "empty.screen.json", "")
-    # Names no id can hold, and what is not a screen file at all.
+    # Names no draft id can hold (a library lists them as spelled), and what is not a screen file at all.
     _put(root, "has.dot.screen.json", _screen("Dotted"))
     _put(root, "with space/x.screen.json", _screen("Spaced"))
     _put(root, ".hidden/x.screen.json", _screen("Hidden"))
@@ -129,7 +129,7 @@ def from_scratch(store: DraftStore, *, descriptions: bool = False) -> dict[str, 
     entries = {}
     for path in store.screens.rglob(f"*{SCREEN_SUFFIX}"):
         draft_id = path.relative_to(store.screens).as_posix()[: -len(SCREEN_SUFFIX)]
-        if not ID_PATTERN.fullmatch(draft_id) or draft_id.split("/")[0] in store.reserved:
+        if not id_pattern(store.category).fullmatch(draft_id) or draft_id.split("/")[0] in store.reserved:
             continue
         target = contained_file(store.root, path.relative_to(store.root))
         if target is None:
@@ -200,7 +200,7 @@ def test_the_fixture_lists_what_the_rules_say(tree):
         "top",
     ]
     library = [entry["id"] for entry in from_scratch(DraftStore(tree, read_only=True, category="library"))["screens"]]
-    assert library == sorted([*listed, "library/x"])
+    assert library == sorted([*listed, "library/x", "has.dot", "with space/x", "folder.screen.json/inside"])
 
 
 @pytest.mark.parametrize("descriptions", [False, True], ids=["viewer", "descriptions"])

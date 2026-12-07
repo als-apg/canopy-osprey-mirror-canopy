@@ -61,7 +61,7 @@ from urllib.parse import unquote
 from collections.abc import Mapping, Callable
 
 from canopy_mcp.text import strip_forbidden
-from canopy_mcp.store import ID_PATTERN
+from canopy_mcp.store import id_pattern
 from canopy_mcp.layout import LayoutRefused, check_layout
 from canopy_mcp.validate import TOOL_IDS, MAX_QUERY_BYTES, compact_size, query_problem
 from canopy_mcp.member_key import canonical_macros
@@ -389,7 +389,7 @@ def screen_ref(key: str) -> str | None:
     """The ``<category>/<id>`` of a canonical screen tab key, or ``None`` when ``key`` is not one."""
     ref, sep, query = key.partition("?")
     category, slash, local = ref.partition("/")
-    if not slash or category not in SCREEN_CATEGORIES or not ID_PATTERN.fullmatch(local):
+    if not slash or category not in SCREEN_CATEGORIES or not id_pattern(category).fullmatch(local):
         return None
     if not sep:
         return ref
