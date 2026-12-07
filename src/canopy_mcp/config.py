@@ -53,6 +53,8 @@ HOST_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 #: How many sections the file may list, and how long a section's label may be.
 HOST_SECTIONS_MAX = 8
 HOST_SECTION_LABEL_MAX = 40
+#: What an entry's optional ``annotates`` may name: the viewer's Drafts section.
+HOST_SECTION_ANNOTATES = frozenset({"drafts"})
 
 # Variables that keep failing on an empty value instead of falling back to the default.
 _EMPTY_IS_AN_ERROR = frozenset({"base_url", "drafts_dir", "pv_mode"})
@@ -379,11 +381,14 @@ def read_host_sections(path: Path) -> tuple[dict[str, str], ...]:
     """The sections ``CANOPY_HOST_SECTIONS_FILE`` lists, checked; raises ``ValueError`` naming the fault.
 
     The file is a JSON array of at most :data:`HOST_SECTIONS_MAX` objects with
-    exactly the keys ``id`` (:data:`HOST_SECTION_ID_RE`, unique), ``label`` (1 to
+    the keys ``id`` (:data:`HOST_SECTION_ID_RE`, unique), ``label`` (1 to
     :data:`HOST_SECTION_LABEL_MAX` characters) and ``url``: an absolute path on
     the origin that serves the viewer (one leading ``/``; no scheme, ``//``,
     backslash, whitespace or control character). The host serves that path; it
-    need not lie below ``CANOPY_URL_PREFIX``.
+    need not lie below ``CANOPY_URL_PREFIX``. An entry may also carry
+    ``annotates``, whose one value is ``"drafts"``: the viewer then draws no
+    section for it and reads its URL for what the host knows about the drafts.
+    No other key is allowed.
     """
     name = "CANOPY_HOST_SECTIONS_FILE"
     try:
@@ -400,8 +405,10 @@ def read_host_sections(path: Path) -> tuple[dict[str, str], ...]:
     seen: set[str] = set()
     for index, entry in enumerate(raw):
         where = f"{name} {str(path)!r} section {index}"
-        if not isinstance(entry, dict) or set(entry) != {"id", "label", "url"}:
-            raise ValueError(f"{where} must be an object with exactly the keys id, label and url")
+        if not isinstance(entry, dict) or set(entry) - {"annotates"} != {"id", "label", "url"}:
+            raise ValueError(
+                f"{where} must be an object with exactly the keys id, label and url, and optionally annotates"
+            )
         section_id, label, url = entry["id"], entry["label"], entry["url"]
         if not isinstance(section_id, str) or HOST_SECTION_ID_RE.fullmatch(section_id) is None:
             raise ValueError(f"{where}: id {section_id!r} does not match {HOST_SECTION_ID_RE.pattern}")
@@ -414,8 +421,16 @@ def read_host_sections(path: Path) -> tuple[dict[str, str], ...]:
                 f"{where}: url {url!r} is not an absolute path on the viewer's own origin "
                 "(one leading '/', no scheme, '//', backslash or whitespace)"
             )
+        section = {"id": section_id, "label": label, "url": url}
+        if "annotates" in entry:
+            annotates = entry["annotates"]
+            if not isinstance(annotates, str) or annotates not in HOST_SECTION_ANNOTATES:
+                raise ValueError(
+                    f"{where}: annotates {annotates!r} is not one of {', '.join(sorted(HOST_SECTION_ANNOTATES))}"
+                )
+            section["annotates"] = annotates
         seen.add(section_id)
-        sections.append({"id": section_id, "label": label, "url": url})
+        sections.append(section)
     return tuple(sections)
 
 

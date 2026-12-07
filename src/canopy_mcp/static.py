@@ -146,7 +146,8 @@ def viewer_config(settings: Settings) -> dict[str, Any]:
       PV's menu opens, omitted when unset;
     * ``hostSections`` (``CANOPY_HOST_SECTIONS_FILE``): the sections the
       embedding host adds to the viewer's sidebar, each ``{id, label, url}``
-      in file order, omitted when there are none;
+      (plus ``annotates`` where the file gives it) in file order, omitted
+      when there are none;
     * each tool of :func:`configured_tools` as ``{path, query}``, ``query``
       being its default query;
     * ``colorScheme``: the flat scheme plus ``meta`` this server sees
