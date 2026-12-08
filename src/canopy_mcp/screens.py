@@ -117,9 +117,6 @@ _NAME_RUN = re.compile(r"[A-Za-z0-9_]*")
 _CLOSER = {"(": ")", "{": "}"}
 # Upper bound on default-substitution passes, as the runtime's resolveScreenMacros.
 _MAX_DEFAULT_PASSES = 5
-# How deep defaults nest before one is taken as written. The runtime has no bound short of
-# its call stack (a few thousand levels); no screen nests defaults anywhere near this deep.
-_MAX_DEFAULT_NESTING = 32
 # Phoebus `MacroHandler.MAX_RECURSION`: replacements before a text counts as never resolving.
 _MAX_REPLACEMENTS = 100
 
@@ -257,7 +254,6 @@ def _scan(
     template: str,
     lookup: _Lookup,
     names: set[str] | None = None,
-    depth: int = 0,
     *,
     marked_names: bool = False,
 ) -> str:
@@ -267,16 +263,31 @@ def _scan(
     of the helpers that check it. Values are not scanned again. With ``names``, the name of
     every reference met (a default's included) is added to it. With ``marked_names``, a name
     is read without the value marks in it (:func:`_substitute_marked`), so a name built of a
-    value (``$(P$(I))``, second pass) is the one :func:`substitute_once` reads. A default
-    nested deeper than ``_MAX_DEFAULT_NESTING`` is taken as written, unscanned.
+    value (``$(P$(I))``, second pass) is the one :func:`substitute_once` reads. A default is
+    the template's own text and is substituted where it stands, on a stack of the defaults'
+    closing braces, so nested defaults take no call stack.
     """
-    if "$" not in template or depth > _MAX_DEFAULT_NESTING:
+    if "$" not in template:
         return template
     closing_brace = _brace_finder(template)
     out: list[str] = []
     done = 0
+    # The closing braces of the defaults being substituted, innermost last; the scan stops
+    # at the innermost one's.
+    defaults: list[int] = []
+    limit = len(template)
     i = template.find("$")
-    while 0 <= i < len(template) - 1:
+    while True:
+        if i < 0 or i + 1 >= limit:
+            if not defaults:
+                break
+            # The default ends: its text so far, then on past its closing brace.
+            out.append(template[done:limit])
+            done = limit + 1
+            i = template.find("$", done)
+            defaults.pop()
+            limit = defaults[-1] if defaults else len(template)
+            continue
         end = closing_brace(i + 1)
         if end < 0:
             i = template.find("$", i + 1)
@@ -290,12 +301,18 @@ def _scan(
         if names is not None:
             names.add(name)
         value = lookup(name)
-        if value is not None or eq >= 0:
+        if value is not None:
             out.append(template[done:i])
-            if value is None:
-                value = _scan(template[eq + 1 : end], lookup, names, depth + 1, marked_names=marked_names)
             out.append(value)
             done = end + 1
+        elif eq >= 0:
+            # The default is substituted where it stands.
+            out.append(template[done:i])
+            done = eq + 1
+            defaults.append(end)
+            limit = end
+            i = template.find("$", done)
+            continue
         i = template.find("$", end + 1)
     return template if done == 0 else "".join(out) + template[done:]
 

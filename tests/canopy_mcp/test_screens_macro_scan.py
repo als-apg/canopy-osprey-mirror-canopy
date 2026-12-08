@@ -105,6 +105,9 @@ def test_deep_nesting_needs_no_call_stack_per_level():
     assert substitute(deep, {}) == deep
     assert substitute_once(deep, {}) == deep
     assert not has_macro(deep)
+    defaults = "${x=" * 50_000 + "y" + "}" * 50_000
+    assert substitute_once(defaults, {}) == "y"
+    assert has_macro(defaults)
 
 
 @pytest.mark.parametrize(
@@ -113,7 +116,7 @@ def test_deep_nesting_needs_no_call_stack_per_level():
         pytest.param(lambda n: "$(" * n, id="unclosed openers"),
         pytest.param(lambda n: "$(" * n + ")" * n, id="closed nesting"),
         pytest.param(lambda n: "$(A" * n + ")" * n, id="closed nesting of names"),
-        pytest.param(lambda n: "${x=" * n + "}" * n, id="closed nesting past the default depth"),
+        pytest.param(lambda n: "${x=" * n + "y" + "}" * n, id="nested defaults"),
     ],
 )
 def test_one_pass_reads_the_text_a_bounded_number_of_times(shape):
@@ -122,6 +125,7 @@ def test_one_pass_reads_the_text_a_bounded_number_of_times(shape):
         ("", lambda text: substitute_once(text, {})),
         ("", has_macro),
         (" $(A)", lambda text: substitute(text, {"A": "$(A)"})),
+        (" $(A)", lambda text: screens._substitute_marked(screens._substitute_marked(text, {"A": "a"}), {})),
     ]
     for suffix, scan in passes:
         small = _reads(scan, shape(500) + suffix)

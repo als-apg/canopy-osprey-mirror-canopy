@@ -164,15 +164,16 @@ def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising()
     assert substitute(defaults, {"B": "b"}) == defaults
 
 
-def test_a_default_nests_32_deep_and_a_deeper_one_is_taken_as_written():
+def test_a_default_is_substituted_where_it_stands_at_any_depth():
     def nested(levels: int) -> str:
         return "${A=" * levels + "${B}" + "}" * levels
 
-    # One pass (an embed's file) reads a default by recursion, bounded here.
+    # One pass (an embed's file) reads a default in place, on a stack of closers.
     assert screens.substitute_once(nested(32), {"B": "b"}) == "b"
-    assert screens.substitute_once(nested(33), {"B": "b"}) == "${B}"
+    assert screens.substitute_once(nested(33), {"B": "b"}) == "b"
+    assert screens.substitute_once(nested(1200), {"B": "b"}) == "b"
     assert has_macro(nested(1200))
-    # The re-scan reads a default without recursion; only the replacement limit bounds it.
+    # The re-scan takes each default as one replacement: past 100 the text is given back as written.
     assert substitute(nested(33), {"B": "b"}) == "b"
     assert substitute(nested(99), {"B": "b"}) == "b"
     assert substitute(nested(100), {"B": "b"}) == nested(100)
