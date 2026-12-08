@@ -351,6 +351,39 @@ EMBED_FILE_PARITY = [
 ]
 
 
+def _twice(template: str, macros: dict, file):
+    """A case of the runtime's "a file expanded twice": the base file is the template substituted once."""
+    return (template, {"file": substitute(template, macros)}, macros, file)
+
+
+# collectPVs.test.ts, "a file expanded twice": the second pass expands only what a value
+# names whole, never a reference assembled from pieces or a default inside a value.
+EMBED_FILE_PARITY += [
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": ".."}, None),
+    _twice("${A}B}/panel.screen.json", {"A": "${", "B": ".."}, None),
+    _twice("${A}B)/panel.screen.json", {"A": "$(", "B": ".."}, None),
+    _twice("${A}(B)/panel.screen.json", {"A": "$", "B": ".."}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "%2E%2e"}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "a\\b"}, None),
+    _twice("/${A}{B}/panel.screen.json", {"A": "$", "B": "/evil.example"}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "https://evil.example"}, None),
+    _twice("${A}/panel.screen.json", {"A": "${B=..}"}, None),
+    _twice("${A}/panel.screen.json", {"A": "$(B=../x)"}, None),
+    _twice("${A}/panel.screen.json", {"A": "$(B)", "B": ".."}, None),
+    _twice("${A}.screen.json", {"A": "Sector(3)"}, None),
+    _twice("${A}.screen.json", {"A": "x{y}"}, None),
+    _twice("${A}/panel.screen.json", {"A": "${B}", "B": "${C}", "C": "x"}, None),
+    _twice("${A}", {"A": "${L}/$(M).screen.json", "L": "lib", "M": "leaf"}, "lib/leaf.screen.json"),
+    _twice("${A}.screen.json", {"A": "magnet", "DESC": "Sector (3) ${X}"}, "magnet.screen.json"),
+    _twice("${F=shared/x}/panel.screen.json", {}, "shared/x/panel.screen.json"),
+    _twice("../${F=shared}/panel.screen.json", {}, "../shared/panel.screen.json"),
+    _twice("${F=../x}/panel.screen.json", {}, None),
+    _twice("${F=%2e%2E}/panel.screen.json", {}, None),
+    _twice("${F=x/./y}/panel.screen.json", {}, None),
+    _twice("../../${N}/./panel.screen.json", {"N": "a/b"}, "../../a/b/./panel.screen.json"),
+]
+
+
 @pytest.mark.parametrize("written, props, macros, file", EMBED_FILE_PARITY)
 def test_the_file_of_an_embed_is_the_runtimes(written, props, macros, file):
     node = {"id": "e", "type": "embedded-display", "props": {"file": written}}

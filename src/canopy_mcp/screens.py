@@ -437,6 +437,12 @@ def is_plain_screen_path(ref: str) -> bool:
     return ":" not in next((segment for segment in folded if segment != ".."), "")
 
 
+def _dot_segments(ref: str) -> list[str]:
+    """The ``.`` and ``..`` segments of ``ref``'s path (before ``?``/``#``, ``%2e`` decoded), in order."""
+    dots = (_dot_segment(segment) for segment in re.split(r"[?#]", ref, maxsplit=1)[0].split("/"))
+    return [dot for dot in dots if dot is not None]
+
+
 def _dot_segment(segment: str) -> str | None:
     """``.`` or ``..`` when ``segment`` is one, ``%2e`` decoded once in either case."""
     decoded = re.sub("%2e", ".", segment, flags=re.IGNORECASE)
@@ -459,6 +465,27 @@ def _substitute_marked(template: str, macros: Macros) -> str:
         return None if value is None else f"{_VALUE_START}{value}{_VALUE_END}"
 
     return _scan(template, marked)
+
+
+# A whole reference to a name, without a default (the runtime's `withoutReferences`).
+_WHOLE_REFERENCE = re.compile(r"\$\{[A-Za-z0-9_]+\}|\$\([A-Za-z0-9_]+\)")
+# What may start or close a reference.
+_NAMING_CHAR = re.compile(r"[$(){}]")
+
+
+def _substituted_values(template: str, macros: Macros) -> list[str]:
+    """The values :func:`substitute` puts into ``template``, in order (the runtime's ``substitutedValues``)."""
+    lookup = _lookup_in(macros)
+    values: list[str] = []
+
+    def record(name: str) -> str | None:
+        value = lookup(name)
+        if value is not None:
+            values.append(value)
+        return value
+
+    _scan(template, record)
+    return values
 
 
 def _plain_macro_values(marked: str) -> bool:
@@ -509,7 +536,9 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     list), twice so a macro whose value names another resolves too. A file the node writes
     with a macro must come out a plain path (:func:`is_plain_screen_path`), so no macro value
     makes it a URL or another host, and its macro values must be plain
-    (:func:`_plain_macro_values`), so none climbs out of the screens.
+    (:func:`_plain_macro_values`), so none climbs out of the screens. A value may name other
+    macros only whole, so the second pass never expands a reference assembled from pieces,
+    and the expanded file holds exactly the template's own dot segments.
     """
     file = props.get("file")
     if not isinstance(file, str):
@@ -520,11 +549,24 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     template = authored if isinstance(authored, str) and substitute(authored, macros) == file else file
     node_macros = props.get("macros")
     handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
-    ref = substitute(substitute(template, handed), handed)
+    once = substitute(template, handed)
+    ref = substitute(once, handed)
     if ref == "":
         return None
     if has_macro(template):
+        # A value may name other macros, whole (`${B}`, `$(B)`), and holds no other `$`,
+        # bracket or brace; the values those names give hold none at all. So the second
+        # pass expands only what a value names, never a reference assembled from pieces
+        # or a default inside a value.
+        if any(_NAMING_CHAR.search(_WHOLE_REFERENCE.sub("", v)) for v in _substituted_values(template, handed)):
+            return None
+        if any(_NAMING_CHAR.search(v) for v in _substituted_values(once, handed)):
+            return None
         if not is_plain_screen_path(ref):
+            return None
+        # The file as expanded holds exactly the template's own dot segments: a default
+        # the template writes is checked here too.
+        if _dot_segments(ref) != _dot_segments(_scan(template, lambda _name: "m")):
             return None
         if any(isinstance(v, str) and (_VALUE_START in v or _VALUE_END in v) for v in handed.values()):
             return None
