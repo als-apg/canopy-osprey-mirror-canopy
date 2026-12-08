@@ -164,15 +164,16 @@ def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising()
     assert substitute(defaults, {"B": "b"}) == defaults
 
 
-def test_a_default_nests_32_deep_and_a_deeper_one_is_taken_as_written():
+def test_a_default_is_substituted_where_it_stands_at_any_depth():
     def nested(levels: int) -> str:
         return "${A=" * levels + "${B}" + "}" * levels
 
-    # One pass (an embed's file) reads a default by recursion, bounded here.
+    # One pass (an embed's file) reads a default in place, on a stack of closers.
     assert screens.substitute_once(nested(32), {"B": "b"}) == "b"
-    assert screens.substitute_once(nested(33), {"B": "b"}) == "${B}"
+    assert screens.substitute_once(nested(33), {"B": "b"}) == "b"
+    assert screens.substitute_once(nested(1200), {"B": "b"}) == "b"
     assert has_macro(nested(1200))
-    # The re-scan reads a default without recursion; only the replacement limit bounds it.
+    # The re-scan takes each default as one replacement: past 100 the text is given back as written.
     assert substitute(nested(33), {"B": "b"}) == "b"
     assert substitute(nested(99), {"B": "b"}) == "b"
     assert substitute(nested(100), {"B": "b"}) == nested(100)
@@ -520,6 +521,47 @@ def test_a_file_a_rule_gives_from_data_is_refused(file):
 @pytest.mark.parametrize("file", ["b.screen.json", "sub/b.screen.json", "/sub/b.screen.json"])
 def test_a_plain_file_a_rule_gives_from_data_is_taken(file):
     assert _given(file) == file
+
+
+_S, _E = screens._VALUE_START, screens._VALUE_END
+
+
+# A file from data that carries the value marks itself must not split into several plain
+# values with the path between them outside every mark.
+@pytest.mark.parametrize(
+    "file",
+    [
+        pytest.param(f"x{_E}/../../../{_S}y", id="a climb between marks"),
+        pytest.param(f"x{_E}/%2e%2E/{_S}y", id="an encoded climb between marks"),
+        pytest.param(f"x{_E}/./{_S}y", id="a dot segment between marks"),
+        pytest.param(f"x{_E}/a%2fb/{_S}y", id="an encoded slash between marks"),
+        pytest.param(f"x{_E}/a%5Cb/{_S}y", id="an encoded backslash between marks"),
+        pytest.param(f"a{_S}b.screen.json", id="a start mark"),
+        pytest.param(f"a{_E}b.screen.json", id="an end mark"),
+        pytest.param(f"{_S}a{_E}.screen.json", id="a balanced pair"),
+    ],
+)
+def test_a_file_from_data_that_carries_the_value_marks_is_refused(file):
+    assert _given(file) is None
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param(f"${{D}}{_E}/../{_S}x.json", id="a climb between marks"),
+        pytest.param(f"{_S}${{D}}{_E}/x.json", id="a reference between marks"),
+        pytest.param(f"${{D}}/{_S}x.json", id="a start mark"),
+        pytest.param(f"${{D}}/{_E}x.json", id="an end mark"),
+    ],
+)
+def test_a_value_mark_the_screen_writes_beside_a_macro_is_refused(template):
+    assert _under_rescan(template, {"D": "lib"}) is None
+
+
+def test_a_value_mark_in_a_file_with_no_macro_is_refused_too():
+    assert _under_rescan(f"a{_S}b{_E}.screen.json", {}) is None
+    assert _under_rescan(f"x{_E}/../{_S}y.screen.json", {}) is None
+    assert _given(f"x{_E}/../{_S}y", _ladder([f"x{_E}/../{_S}y"])) is None
 
 
 def test_a_rule_arm_keeps_its_own_dot_segments_as_the_nodes_own_file():
