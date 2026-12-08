@@ -101,6 +101,7 @@ __all__ = [
     "is_plain_screen_path",
     "is_unresolved",
     "macro_names",
+    "open_display_target",
     "props_of",
     "raw_channels",
     "substitute",
@@ -434,6 +435,23 @@ def child_macros(parent: Macros, node_macros: dict[str, Any] | None) -> Macros:
         if not changed:
             break
     return {**parent, **own}
+
+
+def open_display_target(action: dict[str, Any], macros: Macros) -> tuple[str, Macros]:
+    """The file an ``open_display`` action opens under ``macros``, and the macros the opened screen gets.
+
+    The runtime's ``openDisplayTarget``, as Phoebus opens a display: the opened screen gets
+    ``macros`` with the action's list resolved by :func:`child_macros` over them, so a macro
+    the caller was opened with reaches every screen opened from it. The built-ins ``DID``
+    and ``DNAME`` are not handed on (the opened screen has its own); a reference to one in
+    the list stays for the opened screen to read. The file is substituted with what is
+    handed on, the caller's built-ins included.
+    """
+    effective = {name: value for name, value in macros.items() if name not in BUILT_IN_MACROS}
+    listed = action.get("macros")
+    handed = child_macros(effective, listed if isinstance(listed, dict) else None)
+    file = action.get("file")
+    return substitute(file if isinstance(file, str) else "", {**macros, **handed}), handed
 
 
 # A control character, space, DEL or backslash: the URL parser drops tabs and newlines and

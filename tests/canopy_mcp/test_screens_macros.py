@@ -530,6 +530,50 @@ def test_a_file_under_rescan_takes_a_nested_name_with_a_plain_value():
     assert _under_rescan("$(P$(I))/x.json", {"I": "=a", "P": "b"}) == "b/x.json"
 
 
+# --- the screen an open_display action opens (the runtime's openDisplayTarget) ----------
+
+
+def test_an_opened_display_gets_the_callers_macros_with_the_list_over_them():
+    target = screens.open_display_target(
+        {"file": "a.bob", "macros": {"DEV": "M2", "MOTOR": "${P}:M"}}, {"P": "LI21", "DEV": "M1", "REPOS": "/r"}
+    )
+    assert target == ("a.bob", {"P": "LI21", "DEV": "M2", "REPOS": "/r", "MOTOR": "LI21:M"})
+
+
+def test_an_opened_display_hands_on_the_callers_macros_two_levels_down():
+    _, top = screens.open_display_target({"file": "b.bob", "macros": {"B": "1"}}, {"REPOS": "/r"})
+    _, nxt = screens.open_display_target({"file": "c.bob"}, top)
+    assert nxt == {"REPOS": "/r", "B": "1"}
+
+
+def test_an_opened_display_gets_the_callers_declared_defaults():
+    caller = _screen("s", macros=[{"name": "P", "default": "X"}, {"name": "S", "default": "${P}:1"}])
+    macros, _ = screens.top_screen_macros(caller, {}, "WD1")
+    assert screens.open_display_target({"file": "b.bob"}, macros)[1] == {"P": "X", "S": "X:1"}
+
+
+def test_a_chain_of_opens_keeps_the_union_of_its_names():
+    a = _screen("a", macros=[{"name": "P", "default": "X"}])
+    b = _screen("b", macros=[{"name": "Q", "default": "Y"}])
+    handed: dict = {}
+    names: set[str] = set()
+    for hop in range(6):
+        effective, _ = screens.top_screen_macros(a if hop % 2 == 0 else b, handed, f"WD{hop}")
+        _, handed = screens.open_display_target({"file": "next.bob", "macros": {"N": f"{hop}"}}, effective)
+        names |= set(handed)
+    assert sorted(names) == ["N", "P", "Q"]
+    assert handed == {"P": "X", "Q": "Y", "N": "5"}
+
+
+def test_an_opened_display_never_gets_the_callers_display_id_and_name():
+    action = {"type": "open_display", "file": "${DNAME}.bob", "macros": {"ID": "$(DID)"}}
+    # The file reads the caller's (Phoebus expands it with the source widget's).
+    assert screens.open_display_target(action, {"P": "LI21", "DID": "WD3", "DNAME": "Main"}) == (
+        "Main.bob",
+        {"P": "LI21", "ID": "$(DID)"},
+    )
+
+
 # --- the built-in names ----------------------------------------------------------------
 
 

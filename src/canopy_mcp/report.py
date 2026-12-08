@@ -375,9 +375,7 @@ def _node_rows(
                 )
             elif action.get("type") == OPEN_DISPLAY_ACTION and isinstance(action.get("file"), str):
                 # The screen the action opens: its file read with the action's own macro list over the node's.
-                listed = action.get("macros")
-                handed = screens.child_macros(node["macros"], listed if isinstance(listed, dict) else None)
-                target_file = screens.substitute(action["file"], handed)
+                target_file, _ = screens.open_display_target(action, node["macros"])
                 found = resolve(
                     f"{ROOT_DIR}{node['screen']}{SCREEN_SUFFIX}",
                     (),
