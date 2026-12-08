@@ -112,6 +112,9 @@ _NAME_RE = re.compile(r"[A-Za-z0-9_]+")
 _CLOSER = {"(": ")", "{": "}"}
 # Upper bound on default-substitution passes, as the runtime's resolveScreenMacros.
 _MAX_DEFAULT_PASSES = 5
+# How deep defaults nest before one is taken as written. The runtime has no bound short of
+# its call stack (a few thousand levels); no screen nests defaults anywhere near this deep.
+_MAX_DEFAULT_NESTING = 32
 
 #: The built-in macros of a top screen (Phoebus ``$(DID)`` and ``$(DNAME)``).
 DISPLAY_ID_MACRO = "DID"
@@ -158,22 +161,24 @@ def _closing_brace(text: str, start: int) -> int:
     """The index of the brace that closes the one opened at ``start``; -1 when it does not close.
 
     Nested braces of either kind are skipped and a backslash escapes the next character,
-    as Phoebus' ``findClosingBrace`` does.
+    as Phoebus' ``findClosingBrace`` does. A stack of the closers still owed, so no nesting
+    depth exhausts the interpreter's.
     """
     closer = _CLOSER.get(text[start])
     if closer is None:
         return -1
+    owed = [closer]
     i = start + 1
     while i < len(text):
         c = text[i]
         if c == "\\":
             i += 1
-        elif c == closer:
-            return i
+        elif c == owed[-1]:
+            owed.pop()
+            if not owed:
+                return i
         elif c in _CLOSER:
-            i = _closing_brace(text, i)
-            if i < 0:
-                return -1
+            owed.append(_CLOSER[c])
         i += 1
     return -1
 
@@ -186,13 +191,14 @@ def _lookup_in(macros: Macros) -> _Lookup:
     return lookup
 
 
-def _scan(template: str, lookup: _Lookup, names: set[str] | None = None) -> str:
+def _scan(template: str, lookup: _Lookup, names: set[str] | None = None, depth: int = 0) -> str:
     """``template`` with each reference replaced by its value, else by its default (itself scanned), else as written.
 
     Values are not scanned again. With ``names``, the name of every reference met (a
-    default's included) is added to it.
+    default's included) is added to it. A default nested deeper than
+    ``_MAX_DEFAULT_NESTING`` is taken as written, unscanned.
     """
-    if "$" not in template:
+    if "$" not in template or depth > _MAX_DEFAULT_NESTING:
         return template
     out: list[str] = []
     done = 0
@@ -214,7 +220,7 @@ def _scan(template: str, lookup: _Lookup, names: set[str] | None = None) -> str:
         value = lookup(name)
         if value is not None or eq > 0:
             out.append(template[done:i])
-            out.append(value if value is not None else _scan(body[eq + 1 :], lookup, names))
+            out.append(value if value is not None else _scan(body[eq + 1 :], lookup, names, depth + 1))
             done = end + 1
         i = template.find("$", end + 1)
     return template if done == 0 else "".join(out) + template[done:]

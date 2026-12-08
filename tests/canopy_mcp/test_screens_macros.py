@@ -82,6 +82,40 @@ def test_a_default_gives_a_pv_name_in_the_walk(tmp_path):
     assert [n["unresolvedMacro"] for n in nodes if n["nodeId"] in ("a", "b")] == [False, False]
 
 
+def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising():
+    deep = "$(" * 1200
+    assert substitute(deep, {}) == deep
+    assert not has_macro(deep)
+    assert macro_names(deep) == set()
+    closed = "$(" * 1200 + "-" + ")" * 1200
+    assert substitute(closed, {}) == closed
+    assert substitute("${A=" * 1200 + "x" + "}" * 1200 + ":${B}", {"B": "b"}).endswith(":b")
+
+
+def test_a_default_nests_32_deep_and_a_deeper_one_is_taken_as_written():
+    def nested(levels: int) -> str:
+        return "${A=" * levels + "${B}" + "}" * levels
+
+    assert substitute(nested(32), {"B": "b"}) == "b"
+    assert substitute(nested(33), {"B": "b"}) == "${B}"
+    assert has_macro(nested(1200))
+
+
+def test_a_brace_that_never_closes_is_no_reference():
+    assert substitute("$(A{)", {"A": "1"}) == "$(A{)"
+    assert substitute("$(A\\))", {}) == "$(A\\))"
+    assert substitute("$(A=(b)c)", {}) == "(b)c"
+    assert substitute("$(A=x)", {"A": "1"}) == "1"
+
+
+def test_a_screen_nesting_braces_past_the_interpreters_depth_walks(tmp_path):
+    braces = "$(" * 1200
+    deep = _screen("top", _w("a", "pv-label", pv=braces), _w("b", "pv-label", pv="${A=" * 1200 + "${B}" + "}" * 1200))
+    assert _pvs(tmp_path, deep) == [braces]
+    nodes = screens.expand(deep, DraftStore(tmp_path), "top")
+    assert [n["unresolvedMacro"] for n in nodes if n["nodeId"] in ("a", "b")] == [True, True]
+
+
 # --- the macro list of an embed ------------------------------------------------------
 
 
