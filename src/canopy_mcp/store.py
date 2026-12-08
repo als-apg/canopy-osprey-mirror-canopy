@@ -30,7 +30,7 @@ import threading
 from typing import Any, Literal
 from pathlib import Path
 from contextlib import contextmanager
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 # The text rules live in canopy_mcp.text; re-exported for the callers that import them from here.
 from canopy_mcp.text import (  # noqa: F401
@@ -43,6 +43,12 @@ from canopy_mcp.text import (  # noqa: F401
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
 # One segment of an id: a directory under ``screens/`` named otherwise holds no draft.
 ID_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
+# The ids of a library screen: its file path below ``screens/`` less ``.screen.json``, as the
+# file is spelled. A library is a tree somebody else made (converted panels keep the names
+# their sources had), so a segment may also hold spaces and dots; one starting with a dot is
+# a dotfile and no id. The push grammar (``ID_PATTERN``) stays what a draft is written under.
+LIBRARY_ID_SEGMENT = re.compile(r"(?!\.)[A-Za-z0-9 ._-]+")
+LIBRARY_ID_PATTERN = re.compile(r"(?!\.)[A-Za-z0-9 ._-]+(/(?!\.)[A-Za-z0-9 ._-]+)*")
 SCREEN_SUFFIX = ".screen.json"
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".ico"})
 MAX_ASSET_BYTES = 5 * 2**20
@@ -51,7 +57,19 @@ MAX_ASSET_BYTES = 5 * 2**20
 # so a personal store with a library beside it reserves ``library`` as a first id segment.
 DRAFTS = "drafts"
 LIBRARY = "library"
+# A library folder's channel index, ``screens/<folder>/channel-index.json``: a JSON file the
+# viewer reads to find the screens that show a channel. Served as bytes, never parsed; a
+# file over the cap is not served.
+CHANNEL_INDEX_FILE = "channel-index.json"
+MAX_CHANNEL_INDEX_BYTES = 16 * 2**20
 ASSET_SEGMENT = re.compile(r"[A-Za-z0-9 ._-]+")
+
+
+def id_pattern(category: str) -> re.Pattern[str]:
+    """The grammar of the ids a store of manifest ``category`` lists and serves."""
+    return LIBRARY_ID_PATTERN if category == LIBRARY else ID_PATTERN
+
+
 # The suffixes a pushed image may carry: SVG is markup a browser executes, so it stays a draft.
 PUSH_IMAGE_SUFFIXES = IMAGE_SUFFIXES - {".svg"}
 # Path segments a pushed id or asset may not use: hidden names, names a command line would
@@ -363,6 +381,15 @@ def contained_file(root: Path, relpath: Path | str) -> Path | None:
     return target
 
 
+def is_channel_index(parts: Sequence[str]) -> bool:
+    """Whether ``parts`` (a path below a store root, split on ``/``) names a folder's channel index.
+
+    That is ``screens/<folder>/channel-index.json``, the name spelled exactly and
+    the folder one level below ``screens/``; at any other depth the name is no index.
+    """
+    return len(parts) == 3 and parts[0] == "screens" and parts[2] == CHANNEL_INDEX_FILE
+
+
 def is_reserved_segment(segment: str, extra: Iterable[str] = ()) -> bool:
     """Whether ``segment`` is one the push grammar reserves.
 
@@ -442,6 +469,7 @@ class DraftStore:
         # The manifest category. A store of any other category than ``drafts`` is served under
         # ``/drafts/<category>/``: its manifest paths carry that prefix and only ``screens/`` is served.
         self.category = category
+        self._id_pattern = id_pattern(category)
         # First id segments this store neither lists, serves nor accepts (``check_id``).
         self.reserved = frozenset(reserved)
         self._lock = asyncio.Lock()
@@ -487,21 +515,28 @@ class DraftStore:
         """Whether the first segment of ``draft_id`` is one this store reserves."""
         return draft_id.split("/", 1)[0] in self.reserved
 
+    def _check_syntax(self, draft_id: str) -> str:
+        """``draft_id`` when it matches the id grammar of this store's category, else :class:`InvalidDraftId`."""
+        if not isinstance(draft_id, str) or not self._id_pattern.fullmatch(draft_id):
+            raise InvalidDraftId(f"invalid draft id: {draft_id!r}")
+        return draft_id
+
     def check_id(self, draft_id: str) -> str:
         """``draft_id`` when it is valid *in this store*, else :class:`InvalidDraftId`.
 
         Stricter than :meth:`validate_id` by the reserved first segments, which only
-        an instance knows. :meth:`path_for` stays syntactic, so resolving a ref that
+        an instance knows, and looser for a library, whose ids are spelled as its
+        files are. :meth:`path_for` stays syntactic, so resolving a ref that
         lands on a reserved id answers "no such file" instead of raising.
         """
-        self.validate_id(draft_id)
+        self._check_syntax(draft_id)
         if self.reserves(draft_id):
             first = draft_id.split("/", 1)[0]
             raise InvalidDraftId(f"invalid draft id: {draft_id!r} ({first!r} is reserved as a first segment)")
         return draft_id
 
     def path_for(self, draft_id: str) -> Path:
-        self.validate_id(draft_id)
+        self._check_syntax(draft_id)
         return self.screens / f"{draft_id}{SCREEN_SUFFIX}"
 
     # --- reading ------------------------------------------------------------
@@ -982,7 +1017,9 @@ class DraftStore:
     def resolve_static(self, relpath: str) -> Path | None:
         """The file under ``root`` a viewer request names, or ``None`` when it is missing or refused.
 
-        Only draft screens and images are served. Anything that could leave the
+        Only draft screens and images are served, and in a library store the
+        channel index of a folder (:func:`is_channel_index`) up to
+        :data:`MAX_CHANNEL_INDEX_BYTES`. Anything that could leave the
         root -- ``..`` in any encoding, absolute paths, backslashes, NUL, symlinks
         pointing outside -- is refused. A store of another category than ``drafts``
         serves only what lies under ``screens/``, and a reserved first segment (at
@@ -999,6 +1036,12 @@ class DraftStore:
             return None
         if parts[0] in self.reserved or (parts[0] == "screens" and len(parts) > 1 and parts[1] in self.reserved):
             return None
+        if self.category == LIBRARY and is_channel_index(parts):
+            target = contained_file(self.root, Path(*parts))
+            try:
+                return target if target is not None and target.stat().st_size <= MAX_CHANNEL_INDEX_BYTES else None
+            except OSError:
+                return None
         name = parts[-1].lower()
         if not (name.endswith(SCREEN_SUFFIX) or Path(name).suffix in IMAGE_SUFFIXES):
             return None
@@ -1033,6 +1076,14 @@ class DraftStore:
         if not self.screens.is_dir():
             return
         direct = not self.screens.is_symlink()
+        library = self.category == LIBRARY
+        segment = LIBRARY_ID_SEGMENT if library else ID_SEGMENT
+
+        def skipped(name: str) -> bool:
+            # A library directory spelled like what a build or an editor leaves behind holds no screen.
+            folded = name.casefold()
+            return library and (folded in RESERVED_SEGMENTS or folded.endswith(RESERVED_ENDINGS))
+
         pending = [(os.fspath(self.screens), "")]
         while pending:
             directory, id_prefix = pending.pop()
@@ -1046,10 +1097,10 @@ class DraftStore:
                     try:
                         if name.endswith(SCREEN_SUFFIX):
                             draft_id = id_prefix + name[: -len(SCREEN_SUFFIX)]
-                            if ID_PATTERN.fullmatch(draft_id) and not self.reserves(draft_id):
+                            if self._id_pattern.fullmatch(draft_id) and not self.reserves(draft_id):
                                 plain = direct and entry.is_file(follow_symlinks=False)
                                 yield draft_id, entry.path, plain
-                        if entry.is_dir(follow_symlinks=False) and ID_SEGMENT.fullmatch(name):
+                        if entry.is_dir(follow_symlinks=False) and segment.fullmatch(name) and not skipped(name):
                             if id_prefix or name not in self.reserved:
                                 pending.append((entry.path, f"{id_prefix}{name}/"))
                     except OSError:

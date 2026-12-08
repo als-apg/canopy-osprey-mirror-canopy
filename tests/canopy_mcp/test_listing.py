@@ -17,7 +17,12 @@ from pathlib import Path
 import pytest
 
 from canopy_mcp import listing
-from canopy_mcp.store import write_atomic, is_reserved_segment
+from canopy_mcp.store import (
+    CHANNEL_INDEX_FILE,
+    MAX_CHANNEL_INDEX_BYTES,
+    write_atomic,
+    is_reserved_segment,
+)
 from canopy_mcp.navigation import NAVIGATION_FILE
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "listing-vectors.json"
@@ -96,6 +101,12 @@ def test_the_vector_file_holds_the_cases_the_contract_names() -> None:
         "screens/common/b.screen.json",
         "screens/a/Top.screen.json",
         "screens/a/top.screen.json",
+        "screens/sr/channel-index.json",
+        "screens/over/channel-index.json",
+        "channel-index.json",
+        "screens/channel-index.json",
+        "screens/sr/Channel-Index.json",
+        "screens/sr/deep/channel-index.json",
     } <= paths
     codes = {refusal["code"] for case in VECTORS["cases"] for refusal in case["expect"]["refusals"]}
     assert codes == set(listing._REASONS)
@@ -164,6 +175,32 @@ def test_a_navigation_name_that_is_not_a_regular_file_is_refused(kind: str, code
     judged = listing.judge([{"path": listing.NAVIGATION_NAME, "kind": kind, "mode": 0o755}])
     assert list(judged.refusals) == [{"path": listing.NAVIGATION_NAME, "code": code}]
     assert "navigation.json" in listing.refusal_text({"path": "README.md", "code": "outside_screens"})
+
+
+def test_the_channel_index_has_the_name_and_limit_the_server_serves() -> None:
+    assert listing.CHANNEL_INDEX_NAME == CHANNEL_INDEX_FILE == "channel-index.json"
+    assert MAX_CHANNEL_INDEX_BYTES == 16 * 2**20
+    text = listing.refusal_text({"path": "screens/sr/channel-index.json", "code": "too_large"})
+    assert str(MAX_CHANNEL_INDEX_BYTES) in text
+    assert "channel-index.json" in listing.refusal_text({"path": "screens/x.txt", "code": "suffix"})
+
+
+def test_a_channel_index_in_a_folder_is_admitted_and_not_listed() -> None:
+    with_file = CASES["channel-index.json in a folder of screens/ is admitted and not listed"]
+    assert with_file["expect"]["refusals"] == [] and "channel-index" not in with_file["expect"]["list"]
+    without = [entry for entry in with_file["entries"] if not entry["path"].endswith(listing.CHANNEL_INDEX_NAME)]
+    assert listing.judge(without).digest == with_file["expect"]["digest"]
+
+
+def test_a_channel_index_is_refused_only_over_the_limit() -> None:
+    def judged(size: int | None) -> list:
+        entry = {"path": "screens/sr/channel-index.json", "kind": "file", "mode": 0o644, "sha256": "0" * 64}
+        if size is not None:
+            entry["size"] = size
+        return list(listing.judge([entry]).refusals)
+
+    assert judged(None) == judged(0) == judged(MAX_CHANNEL_INDEX_BYTES) == []
+    assert judged(MAX_CHANNEL_INDEX_BYTES + 1) == [{"path": "screens/sr/channel-index.json", "code": "too_large"}]
 
 
 def test_a_ds_store_file_is_neither_listed_nor_refused() -> None:
@@ -277,7 +314,13 @@ def test_scan_reports_every_entry_with_kind_mode_and_hash(tmp_path: Path) -> Non
         "kind": "file",
         "mode": 0o640,
         "sha256": _sha(b"{}\n"),
+        "size": 3,
     }
+    assert [path for path, entry in by_path.items() if "size" in entry] == [
+        "LIBRARY-REPORT.json",
+        "screens/a/top.screen.json",
+        "screens/logo.png",
+    ]
     assert [path for path, entry in by_path.items() if "sha256" in entry] == [
         "LIBRARY-REPORT.json",
         "screens/a/top.screen.json",
@@ -321,6 +364,34 @@ def test_scan_then_judge_admits_a_navigation_file_and_refuses_a_link_or_a_direct
     (navigation / "a.screen.json").write_bytes(b"{}\n")
     assert list(listing.judge(listing.scan(tmp_path)).refusals) == [
         {"path": listing.NAVIGATION_NAME, "code": "outside_screens"}
+    ]
+
+
+def test_scan_then_judge_admits_a_channel_index_and_still_refuses_a_stray_file(tmp_path: Path) -> None:
+    _tree(tmp_path)
+    clean = listing.judge(listing.scan(tmp_path))
+    index = tmp_path / "screens" / "a" / listing.CHANNEL_INDEX_NAME
+    index.write_bytes(b'{"version": 1, "screens": ["top"], "channels": {"SR:PV": [0]}}\n')
+    judged = listing.judge(listing.scan(tmp_path))
+    assert judged.refusals == () and judged.files == clean.files and judged.digest == clean.digest
+    (tmp_path / "screens" / "a" / "notes.json").write_bytes(b"{}\n")
+    (tmp_path / "screens" / listing.CHANNEL_INDEX_NAME).write_bytes(b"{}\n")
+    assert list(listing.judge(listing.scan(tmp_path)).refusals) == [
+        {"path": "screens/a/notes.json", "code": "suffix"},
+        {"path": "screens/channel-index.json", "code": "suffix"},
+    ]
+
+
+def test_scan_then_judge_names_a_channel_index_over_the_limit(tmp_path: Path) -> None:
+    _tree(tmp_path)
+    index = tmp_path / "screens" / "a" / listing.CHANNEL_INDEX_NAME
+    with index.open("wb") as fh:
+        fh.truncate(MAX_CHANNEL_INDEX_BYTES)
+    assert listing.judge(listing.scan(tmp_path)).refusals == ()
+    with index.open("ab") as fh:
+        fh.write(b"\n")
+    assert list(listing.judge(listing.scan(tmp_path)).refusals) == [
+        {"path": "screens/a/channel-index.json", "code": "too_large"}
     ]
 
 

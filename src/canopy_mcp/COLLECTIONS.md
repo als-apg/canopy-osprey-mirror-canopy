@@ -43,8 +43,10 @@ A member is one of two kinds (identity and key grammar: `canopy_mcp.member_key`)
 {"tool": "<tool id>", "query"?: "<opaque>", "name"?: "<label>"}
 ```
 
-- `<category>` is `library` or `drafts`; `<id>` matches
-  `[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*`. A facility collection names `library/*`
+- `<category>` is `library` or `drafts`; `<id>` of a draft matches
+  `[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*`, and `<id>` of a library screen is its file
+  path below `screens/` without `.screen.json`, as spelled: segments of letters,
+  digits, spaces, `.`, `_` and `-`, none starting with a `.`. A facility collection names `library/*`
   screens only; a personal one may also name `drafts/*`.
 - macro names and values are strings.
 - `<tool id>` is one of `canopy_mcp.validate.TOOL_IDS`: the static tuple, not the

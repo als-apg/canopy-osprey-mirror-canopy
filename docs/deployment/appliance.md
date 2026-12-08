@@ -165,6 +165,30 @@ viewer. A change to the file shows on the next manifest request. The file has
 to be a regular file; the [library report](../how_to/library_report.md) does
 not cover it, so a change to it leaves the report current.
 
+A folder of the library may hold a channel index, so that the viewer can find
+the screens that show a channel. The file is
+`screens/<folder>/channel-index.json`, directly in a first-level folder of
+`screens/`. Its format is:
+
+```json
+{
+  "version": 1,
+  "screens": ["pumps/overview", "pumps/p1"],
+  "channels": {"SR:PUMP1:PRESSURE": [1, 0]}
+}
+```
+
+`screens` holds screen paths relative to the folder, without
+`.screen.json`. `channels` maps each channel name to at most 3 indexes into
+`screens`, the best screen first. The server serves the file as bytes beside
+the screens of its folder, at
+`/drafts/library/screens/<folder>/channel-index.json`, as `application/json`
+with an ETag and `no-cache`, like a screen. The server does not read what the
+file holds. A folder without the file answers 404, and so does a file over
+16 MiB. The same name at another level, or with another spelling, is not
+served. The file is not in the manifest and not in the
+[library report](../how_to/library_report.md).
+
 The viewer asks for the manifest again every few seconds. Each request lists
 the `screens/` trees and takes the stat of every screen; a screen is read only
 when its inode, modification time or size is not the one it was last read

@@ -83,6 +83,12 @@ in no row and not under the digest, so changing it does not make the report
 stale, and no mode reads what it holds. The server checks its shape when it
 serves the library.
 
+A folder of `screens/` may hold a channel index,
+`screens/<folder>/channel-index.json` (see
+[appliance mode](../deployment/appliance.md)). The report does not cover it
+either: it is in no row and not under the digest. `--check` refuses one over
+16 MiB, the largest file the server serves.
+
 ## What the report lists
 
 | Key | Rows |
@@ -112,7 +118,8 @@ character in any string, with `invalid_text: <file> <json pointer>`.
 - an entry that does not belong in a library: anything beside `screens/`
   other than the two report files and a regular file named `navigation.json`,
   a symbolic link, a dotfile or a leftover
-  temporary file, a file that is neither a screen nor an image, or names
+  temporary file, a file that is neither a screen, an image nor a folder's
+  `channel-index.json`, a channel index over 16 MiB, or names
   that differ only in case;
 - any `.svg` file;
 - a non-empty `crossRootRefs`, `rootRelativeRefs`, `ruleRetargetedChannels`

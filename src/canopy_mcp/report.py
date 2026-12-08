@@ -34,7 +34,8 @@ served as one.
 - ``templates``: every ``*.screen.json`` file with its sha256, the macros it
   declares and references, and its role: ``manifest`` (a top-level screen),
   ``embedded`` (reached only as an embed of one) or ``unlisted`` (neither, such
-  as a dotted name the id rule drops).
+  as a name the library's id rule drops: one with a character other than
+  letters, digits, spaces, ``.``, ``_`` and ``-``).
 - ``screens``: per manifest entry, expanded as the viewer mounts it with no
   caller macros: its ``instances``, the macros a URL can set (``urlMacros``),
   the embeds and ``open_display`` files that did not resolve
@@ -448,7 +449,7 @@ def _build(root: Path, served_at: ServedAt, ignored_names: Iterable[str] | None 
     judged = judge(entries, ignored_names=ignored_names_from_env() if ignored_names is None else ignored_names)
     listing = judged.paths
     tree = BufferTree({path: data for path, data in buffers.items() if path in listing})
-    manifest_ids = sorted(filter(None, map(screen_id, listing)))
+    manifest_ids = sorted(filter(None, (screen_id(path, library=served_at == LIBRARY) for path in listing)))
 
     def doc_of(screen: str) -> Any:
         path = f"{ROOT_DIR}{screen}{SCREEN_SUFFIX}"
