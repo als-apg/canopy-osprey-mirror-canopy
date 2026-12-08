@@ -629,12 +629,14 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     The runtime's ``embedFile``. The node's ``file`` is substituted with the macros the node
     hands its screen (:func:`child_macros` of the declaring instance's macros and the node's
     list), in two passes of :func:`substitute_once` (no re-scan, no escapes), so a macro
-    whose value names another resolves too. A file the node writes
-    with a macro must come out a plain path (:func:`is_plain_screen_path`), so no macro value
-    makes it a URL or another host, and its macro values must be plain
-    (:func:`_plain_macro_values`), so none climbs out of the screens. A value may name other
-    macros only whole, so the second pass never expands a reference assembled from pieces,
-    and the expanded file holds exactly the template's own dot segments.
+    whose value names another resolves too. Every file must come out a plain path
+    (:func:`is_plain_screen_path`): no URL, other host or backslash. A file the screen writes
+    (the node's ``file``, a ``file`` rule's default or arm value) keeps its own dot segments;
+    its macro values must be plain (:func:`_plain_macro_values`), so none climbs out of the
+    screens. A value may name other macros only whole, so the second pass never expands a
+    reference assembled from pieces, and the expanded file holds exactly the template's own
+    dot segments. Any other file a rule gives (a formula's output, from live data) is read as
+    such a value: plain, with no dot segment and nothing to expand.
     """
     file = props.get("file")
     if not isinstance(file, str):
@@ -642,12 +644,18 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     authored = props_of(node).get("file")
     # The base file was substituted with the instance's macros alone; start again from what
     # was written, unless a rule gave another file.
-    template = authored if isinstance(authored, str) and substitute(authored, macros) == file else file
+    written = isinstance(authored, str) and substitute(authored, macros) == file
+    if not written and not _rule_writes(node, file):
+        # Not text the screen writes: data. Nothing expanded, and plain as a value.
+        if has_macro(file) or not is_plain_screen_path(file):
+            return None
+        return file if _plain_macro_values(f"{_VALUE_START}{file}{_VALUE_END}") else None
+    template = authored if written else file
     node_macros = props.get("macros")
     handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
     once = substitute_once(template, handed)
     ref = substitute_once(once, handed)
-    if ref == "":
+    if ref == "" or not is_plain_screen_path(ref):
         return None
     if has_macro(template):
         # A value may name other macros, whole (`${B}`, `$(B)`), and holds no other `$`,
@@ -657,8 +665,6 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
         if any(_NAMING_CHAR.search(_WHOLE_REFERENCE.sub("", v)) for v in _substituted_values(template, handed)):
             return None
         if any(_NAMING_CHAR.search(v) for v in _substituted_values(once, handed)):
-            return None
-        if not is_plain_screen_path(ref):
             return None
         # The file as expanded holds exactly the template's own dot segments: a default
         # the template writes is checked here too.
@@ -674,6 +680,38 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
         if _VALUE_MARKS.sub("", marked) != ref or not _plain_macro_values(marked):
             return None
     return ref
+
+
+def _js_string(value: Any) -> str:
+    """``String(value)`` for a JSON value, as the runtime compares a rule's value with a file."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    if isinstance(value, list):
+        return ",".join("" if item is None else _js_string(item) for item in value)
+    if isinstance(value, dict):
+        return "[object Object]"
+    return str(value)
+
+
+def _rule_writes(node: dict[str, Any], file: str) -> bool:
+    """Whether a rule of ``node`` that sets ``file`` writes ``file`` as its default or an arm's value."""
+    for rule in _rule_list(node.get("rules")):
+        if rule.get("targetProperty") != "file":
+            continue
+        if "default" in rule and _js_string(rule["default"]) == file:
+            return True
+        arms = rule.get("conditions")
+        if isinstance(arms, list) and any(
+            isinstance(arm, dict) and "value" in arm and _js_string(arm["value"]) == file for arm in arms
+        ):
+            return True
+    return False
 
 
 def _unresolved(raw_props: dict[str, Any], macros: Macros, empty_defaults: set[str]) -> bool:
