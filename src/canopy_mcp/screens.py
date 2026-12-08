@@ -691,7 +691,8 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     screens. A value may name other macros only whole, so the second pass never expands a
     reference assembled from pieces, and the expanded file holds exactly the template's own
     dot segments. Any other file a rule gives (a formula's output, from live data) is read as
-    such a value: plain, with no dot segment and nothing to expand.
+    such a value: plain, with no dot segment and nothing to expand. No file holds a value
+    mark (``_VALUE_START``, ``_VALUE_END``).
     """
     file = props.get("file")
     if not isinstance(file, str):
@@ -700,12 +701,16 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     # The base file was substituted with the instance's macros alone; start again from what
     # was written, unless a rule gave another file.
     written = isinstance(authored, str) and substitute(authored, macros) == file
+    template = authored if written else file
+    # The marks tell values from the template's text below; a file holds none.
+    if _VALUE_MARKS.search(template):
+        return None
     if not written and not _rule_writes(node, file):
-        # Not text the screen writes: data. Nothing expanded, and plain as a value.
+        # Not text the screen writes: data. Nothing expanded, and plain as a value is: no
+        # dot segment at all.
         if has_macro(file) or not is_plain_screen_path(file):
             return None
-        return file if _plain_macro_values(f"{_VALUE_START}{file}{_VALUE_END}") else None
-    template = authored if written else file
+        return None if _UNSAFE_VALUE.search(file) or _dot_segments(file) else file
     node_macros = props.get("macros")
     handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
     once = substitute_once(template, handed)
