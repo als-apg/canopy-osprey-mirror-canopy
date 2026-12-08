@@ -471,6 +471,89 @@ def test_the_file_of_an_embed_is_the_runtimes(written, props, macros, file):
     assert screens._embed_file(node, props, macros) == file
 
 
+# collectPVs.test.ts, "a file a rule gives": a rule's output may come from live data (a formula
+# rule); only the text the screen itself writes (the node's `file`, a rule's default and arm
+# values) keeps its own dot segments. Whatever else a rule gives is read as a macro value is: a
+# plain path, no dot segment, nothing to expand.
+def _ladder(values: list) -> dict:
+    return {
+        "id": "r",
+        "name": "r",
+        "targetProperty": "file",
+        "default": "a.screen.json",
+        "pvs": [{"name": "SEL", "trigger": True}],
+        "conditions": [{"expression": f"{{0}} == {i}", "value": value} for i, value in enumerate(values)],
+    }
+
+
+_FORMULA_RULE = {"id": "f", "name": "f", "targetProperty": "file", "default": "a.screen.json", "formula": "PICK"}
+
+
+def _given(file: str, rule: dict = _FORMULA_RULE, macros: dict | None = None) -> str | None:
+    node = {"id": "e", "type": "embedded-display", "props": {"file": "a.screen.json"}, "rules": [rule]}
+    return screens._embed_file(node, {"file": file}, macros or {})
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        pytest.param("//evil.example/x.json", id="another host"),
+        pytest.param("https://evil.example/x.json", id="a scheme"),
+        pytest.param("https:evil.example/x.json", id="a scheme with no slashes"),
+        pytest.param("data:application/json,{}", id="a data URL"),
+        pytest.param("../../../etc/x.json", id="a climb above the screens"),
+        pytest.param("sub/../../x.json", id="a climb inside the path"),
+        pytest.param("%2e%2E/x.json", id="an encoded climb"),
+        pytest.param("./x.json", id="a dot segment"),
+        pytest.param("a\\..\\x.json", id="a backslash"),
+        pytest.param("a%2fb.screen.json", id="an encoded slash"),
+        pytest.param("a%5Cb.screen.json", id="an encoded backslash"),
+        pytest.param("a\nb.screen.json", id="a control character"),
+        pytest.param("a b.screen.json", id="a space"),
+        pytest.param("${A}/x.json", id="a reference to expand"),
+    ],
+)
+def test_a_file_a_rule_gives_from_data_is_refused(file):
+    assert _given(file, _FORMULA_RULE, {"A": "lib"}) is None
+
+
+@pytest.mark.parametrize("file", ["b.screen.json", "sub/b.screen.json", "/sub/b.screen.json"])
+def test_a_plain_file_a_rule_gives_from_data_is_taken(file):
+    assert _given(file) == file
+
+
+def test_a_rule_arm_keeps_its_own_dot_segments_as_the_nodes_own_file():
+    assert _given("../sibling/x.screen.json", _ladder(["../sibling/x.screen.json"])) == "../sibling/x.screen.json"
+    assert _given("${D}/x.screen.json", _ladder(["${D}/x.screen.json"]), {"D": "lib"}) == "lib/x.screen.json"
+    assert _given("${D}/x.screen.json", _ladder(["${D}/x.screen.json"]), {"D": ".."}) is None
+    # A rule's default is text the screen writes too.
+    assert _given("../a.screen.json", {**_FORMULA_RULE, "default": "../a.screen.json"}) == "../a.screen.json"
+    # A value is compared as the runtime's String() reads it: a list joins with commas.
+    assert _given("../x.screen.json", _ladder([["../x.screen.json"]])) == "../x.screen.json"
+    assert _given("../a,b", _ladder([["../a", "b"]])) == "../a,b"
+    # Only a rule that sets `file` writes it.
+    assert _given("../x.screen.json", {**_ladder(["../x.screen.json"]), "targetProperty": "text"}) is None
+
+
+def test_a_host_a_scheme_or_a_backslash_the_screen_writes_itself_is_refused():
+    def authored(file: str) -> str | None:
+        return screens._embed_file({"id": "e", "type": "embedded-display", "props": {"file": file}}, {"file": file}, {})
+
+    assert authored("//evil.example/x.json") is None
+    assert authored("https://evil.example/x.json") is None
+    assert authored("a\\x.json") is None
+    assert authored("../../../above.screen.json") == "../../../above.screen.json"
+    assert authored("/screens/ls/sub/leaf.screen.json") == "/screens/ls/sub/leaf.screen.json"
+
+
+def test_an_escape_in_a_declared_default_is_removed_and_a_use_expands_what_it_leaves():
+    doc = _screen("s", macros=[{"name": "S", "default": "\\$(M)"}])
+    macros, _ = screens._resolve_screen_macros(doc, {"M": "m"})
+    assert substitute("${S}", macros) == "m"
+    # With no M, the use keeps the reference the escape left.
+    assert substitute("${S}", screens._resolve_screen_macros(doc, {})[0]) == "$(M)"
+
+
 # collectPVs.test.ts, "a file under re-scan, nested names and escapes": text is scanned again
 # after each replacement, a file is not. Whatever the macros give the base `file`, the embed
 # expands the template itself, in two passes of one replacement each, and checks every value.
