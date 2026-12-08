@@ -16,14 +16,14 @@ this module.
 - :func:`visits` is the walk itself, raw node beside expanded node, for the
   callers that judge what a node does (the write-binding listing).
 
-**Hidden nodes.** A node whose substituted base props carry the boolean
-``visible: false`` is neither listed nor descended into, and its channels are
-not collected: the rule the runtime, the renderer and the vectors share. An
-embed takes its index from that walk alone: a hidden embed that names a file
-keeps the index it would have had and is not expanded, an embed under a hidden
-node takes none. ``include_hidden=True`` (the safety listings) also lists the
-hidden nodes and what is under them, with ``hidden: true``, and expands their
-embeds. The indices do not move: a hidden embed's instance uses the index it
+**Hidden nodes.** A node whose substituted base props carry a ``visible`` that
+hides it (``false``, or a text that reads ``false``, ``no`` or ``0``) is neither
+listed nor descended into, and its channels are not collected: the rule the
+runtime, the renderer and the vectors share. An embed takes its index from that
+walk alone: a hidden embed that names a file keeps the index it would have had
+and is not expanded, an embed under a hidden node takes none.
+``include_hidden=True`` (the safety listings) also lists the hidden nodes and
+what is under them, with ``hidden: true``, and expands their embeds. The indices do not move: a hidden embed's instance uses the index it
 reserved (``/0:E1``), an embed under a hidden node has none and is keyed
 ``<parent>/h:<node id>``.
 
@@ -38,6 +38,20 @@ names no file, climbs above the root, leaves ``screens/``, holds text that is
 not a JSON document or declares an unsupported ``schemaVersion`` is skipped and
 keeps its index, as the renderer shows an error box there.
 
+**Macros** follow the runtime's ``macros.ts``. A reference is ``${NAME}`` or
+``$(NAME)``, with an optional default (``${NAME=text}``) that applies when the
+name has no value. The macro list of an embedded display (``props.macros``) and
+of an ``open_display`` action (``actions[*].macros``) is left as written by
+prop substitution; :func:`child_macros` resolves it when the list is applied: a
+value reads another name of the same list first, then the parent, and a
+reference to the name being defined reads the parent. An embed's ``file`` is
+substituted with the macros the node hands on, and a file written with a macro
+is followed only when the result is a plain path (:func:`is_plain_screen_path`) and
+no macro value in it makes a dot segment or holds a separator or control character.
+The built-in macros ``DID`` and ``DNAME`` are given to every top screen
+(:func:`top_screen_macros`); the walk has no open screen, so ``DID`` is the
+fixed :data:`STATIC_DISPLAY_ID`.
+
 Stdlib only, besides ``canopy_mcp.store``, ``canopy_mcp.check`` and
 ``canopy_mcp.channels`` (the node set and the channel-key rule).
 """
@@ -46,9 +60,11 @@ from __future__ import annotations
 
 import re
 import json
+import unicodedata
 from typing import Any, TypedDict
 from dataclasses import dataclass
-from collections.abc import Iterator, Collection
+from urllib.parse import unquote
+from collections.abc import Callable, Iterator, Collection
 
 from canopy_mcp.store import DraftStore
 from canopy_mcp.channels import (
@@ -71,25 +87,43 @@ from canopy_mcp.check.refs import (
 from canopy_mcp.check.schema import SUPPORTED_VERSIONS
 
 __all__ = [
+    "BUILT_IN_MACROS",
+    "STATIC_DISPLAY_ID",
     "ExpandedNode",
     "Visit",
+    "child_macros",
     "expand",
     "expanded_pvs",
     "has_macro",
+    "is_plain_screen_path",
     "is_unresolved",
     "macro_names",
     "props_of",
     "raw_channels",
     "substitute",
+    "top_screen_macros",
     "visits",
 ]
 
 MAX_DEPTH = 8
 
-# `${NAME}` or `$(NAME)`; ASCII word characters, as JavaScript's `\w`.
-_MACRO_RE = re.compile(r"\$\{([A-Za-z0-9_]+)\}|\$\(([A-Za-z0-9_]+)\)")
+# A reference name: ASCII word characters, as JavaScript's `\w`.
+_NAME_RE = re.compile(r"[A-Za-z0-9_]+")
+_CLOSER = {"(": ")", "{": "}"}
 # Upper bound on default-substitution passes, as the runtime's resolveScreenMacros.
 _MAX_DEFAULT_PASSES = 5
+# How deep defaults nest before one is taken as written. The runtime has no bound short of
+# its call stack (a few thousand levels); no screen nests defaults anywhere near this deep.
+_MAX_DEFAULT_NESTING = 32
+
+#: The built-in macros of a top screen (Phoebus ``$(DID)`` and ``$(DNAME)``).
+DISPLAY_ID_MACRO = "DID"
+DISPLAY_NAME_MACRO = "DNAME"
+BUILT_IN_MACROS = frozenset({DISPLAY_ID_MACRO, DISPLAY_NAME_MACRO})
+#: The ``DID`` of a walk. The viewer gives each open screen a new id (``WD<hex>``); a walk
+#: has no open screen and its results (a channel index, a report) must not change from
+#: one run to the next, so every walk gives the id the first open screen would have.
+STATIC_DISPLAY_ID = "WD1"
 
 Macros = dict[str, str]
 
@@ -102,8 +136,8 @@ class ExpandedNode(TypedDict):
     instance's effective macros), ``unresolvedMacro`` (a substituted prop string
     still holds ``${`` or ``$(``, or a macro it uses took an empty default) and
     ``hidden`` (the node, an ancestor or an embedding node carries a base
-    ``visible: false``; only ``include_hidden=True`` lists such a node, so it is
-    ``False`` on every node of the default walk).
+    ``visible`` that hides it; only ``include_hidden=True`` lists such a node, so
+    it is ``False`` on every node of the default walk).
     """
 
     screen: str
@@ -120,29 +154,96 @@ class ExpandedNode(TypedDict):
 
 # --- macros ----------------------------------------------------------------------
 
+_Lookup = Callable[[str], "str | None"]
 
-def _macro_name(match: re.Match[str]) -> str:
-    return match.group(1) if match.group(1) is not None else match.group(2)
+
+def _closing_brace(text: str, start: int) -> int:
+    """The index of the brace that closes the one opened at ``start``; -1 when it does not close.
+
+    Nested braces of either kind are skipped and a backslash escapes the next character,
+    as Phoebus' ``findClosingBrace`` does. A stack of the closers still owed, so no nesting
+    depth exhausts the interpreter's.
+    """
+    closer = _CLOSER.get(text[start])
+    if closer is None:
+        return -1
+    owed = [closer]
+    i = start + 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif c == owed[-1]:
+            owed.pop()
+            if not owed:
+                return i
+        elif c in _CLOSER:
+            owed.append(_CLOSER[c])
+        i += 1
+    return -1
+
+
+def _lookup_in(macros: Macros) -> _Lookup:
+    def lookup(name: str) -> str | None:
+        value = macros.get(name)
+        return value if isinstance(value, str) else None
+
+    return lookup
+
+
+def _scan(template: str, lookup: _Lookup, names: set[str] | None = None, depth: int = 0) -> str:
+    """``template`` with each reference replaced by its value, else by its default (itself scanned), else as written.
+
+    Values are not scanned again. With ``names``, the name of every reference met (a
+    default's included) is added to it. A default nested deeper than
+    ``_MAX_DEFAULT_NESTING`` is taken as written, unscanned.
+    """
+    if "$" not in template or depth > _MAX_DEFAULT_NESTING:
+        return template
+    out: list[str] = []
+    done = 0
+    i = template.find("$")
+    while 0 <= i < len(template) - 1:
+        end = _closing_brace(template, i + 1)
+        if end < 0:
+            i = template.find("$", i + 1)
+            continue
+        body = template[i + 2 : end]
+        eq = body.find("=")
+        name = body[:eq] if eq > 0 else body
+        if not _NAME_RE.fullmatch(name):
+            # Not a reference; one may still sit inside it.
+            i = template.find("$", i + 2)
+            continue
+        if names is not None:
+            names.add(name)
+        value = lookup(name)
+        if value is not None or eq > 0:
+            out.append(template[done:i])
+            out.append(value if value is not None else _scan(body[eq + 1 :], lookup, names, depth + 1))
+            done = end + 1
+        i = template.find("$", end + 1)
+    return template if done == 0 else "".join(out) + template[done:]
 
 
 def substitute(template: str, macros: Macros) -> str:
-    """``template`` with every macro ``macros`` names replaced; the others stay as written."""
+    """``template`` with every reference ``macros`` names replaced, else its default, else as written.
 
-    def repl(match: re.Match[str]) -> str:
-        value = macros.get(_macro_name(match))
-        return value if isinstance(value, str) else match.group(0)
-
-    return _MACRO_RE.sub(repl, template)
+    Values are not scanned again, so a value holding ``${X}`` does not recurse.
+    """
+    return _scan(template, _lookup_in(macros))
 
 
 def has_macro(template: str) -> bool:
-    """Whether ``template`` holds a ``${NAME}`` or ``$(NAME)`` reference."""
-    return _MACRO_RE.search(template) is not None
+    """Whether ``template`` holds a ``${NAME}`` or ``$(NAME)`` reference (one with a default too)."""
+    return _scan(template, lambda _name: "") != template
 
 
 def macro_names(template: str) -> set[str]:
-    """The names of every ``${NAME}`` and ``$(NAME)`` reference in ``template``."""
-    return {_macro_name(m) for m in _MACRO_RE.finditer(template)}
+    """The names of every reference in ``template``, those inside a default included."""
+    names: set[str] = set()
+    _scan(template, lambda _name: None, names)
+    return names
 
 
 def _substitute_deep(value: Any, macros: Macros) -> Any:
@@ -153,6 +254,30 @@ def _substitute_deep(value: Any, macros: Macros) -> Any:
     if isinstance(value, dict):
         return {key: _substitute_deep(item, macros) for key, item in value.items()}
     return value
+
+
+def _substitute_action(action: Any, macros: Macros) -> Any:
+    """One ``actions`` entry substituted, the values of its macro list left as written."""
+    if not isinstance(action, dict) or not isinstance(action.get("macros"), dict):
+        return _substitute_deep(action, macros)
+    return {key: item if key == "macros" else _substitute_deep(item, macros) for key, item in action.items()}
+
+
+def _substitute_props(props: dict[str, Any], macros: Macros) -> dict[str, Any]:
+    """Every string prop substituted except the values of a macro list.
+
+    The lists are the node's ``macros`` (an embedded screen's) and the ``macros`` of each of
+    its ``actions`` (an opened screen's); :func:`child_macros` resolves them when applied.
+    """
+    out: dict[str, Any] = {}
+    for key, value in props.items():
+        if key == "macros" and isinstance(value, dict):
+            out[key] = value
+        elif key == "actions" and isinstance(value, list):
+            out[key] = [_substitute_action(action, macros) for action in value]
+        else:
+            out[key] = _substitute_deep(value, macros)
+    return out
 
 
 def _strings(value: Any) -> list[str]:
@@ -193,12 +318,293 @@ def _resolve_screen_macros(doc: dict[str, Any], provided: Macros) -> tuple[Macro
     return merged, {name for name in defaulted if merged.get(name) == ""}
 
 
-def _child_macros(parent: Macros, node_macros: dict[str, Any] | None) -> Macros:
-    resolved = dict(parent)
-    for name, value in (node_macros or {}).items():
-        if isinstance(value, str):
-            resolved[name] = substitute(value, parent)
-    return resolved
+def top_screen_macros(
+    doc: dict[str, Any], provided: Macros, display_id: str = STATIC_DISPLAY_ID
+) -> tuple[Macros, set[str]]:
+    """The effective macros of a top screen, and its empty-defaulted names: the screen's own plus ``DID`` and ``DNAME``.
+
+    ``DID`` (``display_id``) and ``DNAME`` (the screen's ``metadata.title``) replace any macro
+    of the same name that the screen declares or the caller gives, as the runtime's
+    ``topScreenMacros`` does; an embedded screen inherits both.
+    """
+    merged, empty = _resolve_screen_macros(doc, provided)
+    metadata = doc.get("metadata")
+    title = metadata.get("title") if isinstance(metadata, dict) else None
+    merged[DISPLAY_ID_MACRO] = display_id
+    merged[DISPLAY_NAME_MACRO] = title if isinstance(title, str) else ""
+    return merged, empty - BUILT_IN_MACROS
+
+
+def child_macros(parent: Macros, node_macros: dict[str, Any] | None) -> Macros:
+    """The macros a node's macro list hands on: the parent's, overridden by the list with its values resolved.
+
+    One resolution for an embedded screen's ``macros`` and an ``open_display`` action's,
+    the runtime's ``childMacros``. A value reading another name of the list reads the list
+    (``{"A": "${S}:X", "S": "AR01"}`` gives ``AR01:X`` even when the parent has an ``S``), a
+    value reading the name being defined reads the parent (``{"P": "${P}:SUB"}``), anything
+    else reads the parent; a default applies when neither has a value. The values are
+    resolved to a fixpoint, and a cycle ends with its references left as written.
+    """
+    own = {name: value for name, value in (node_macros or {}).items() if isinstance(value, str)}
+    from_parent = _lookup_in(parent)
+    for _ in range(len(own) + 1):
+        changed = False
+        for name in list(own):
+            current = own[name]
+
+            def lookup(ref: str, name: str = name) -> str | None:
+                return own[ref] if ref != name and ref in own else from_parent(ref)
+
+            nxt = _scan(current, lookup)
+            if nxt != current:
+                own[name] = nxt
+                changed = True
+        if not changed:
+            break
+    return {**parent, **own}
+
+
+# A control character, space, DEL or backslash: the URL parser drops tabs and newlines and
+# reads `\` as `/`, so these can hide a host.
+_UNSAFE_PATH_CHAR = re.compile(r"[\x00-\x20\x7f\\]")
+# A URL scheme as the WHATWG parser reads one at the start of a ref.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+# The host of the base the runtime resolves a ref against (`https://x.invalid/a/b/`).
+_BASE_HOST = "x.invalid"
+
+
+def _authority_is_base(rest: str) -> bool:
+    """Whether the authority at the start of ``rest`` (leading slashes skipped) is the base's origin.
+
+    The WHATWG parser's special-authority rules: userinfo dropped, the default port
+    (``443``, or none) kept, the host percent-decoded and lowercased. A host it would refuse
+    (empty, a bad port) is not the base's either.
+    """
+    authority = re.split(r"[/?#]", rest.lstrip("/"), maxsplit=1)[0]
+    host = authority.rpartition("@")[2]
+    if host.startswith("["):
+        return False
+    host, colon, port = host.partition(":")
+    if colon and port and not (port.isascii() and port.isdigit() and int(port) == 443):
+        return False
+    host = unicodedata.normalize("NFKC", unquote(host)).lower()
+    return host == _BASE_HOST
+
+
+def _keeps_base_origin(ref: str, *, with_base: bool = True) -> bool:
+    """Whether ``new URL(ref, "https://x.invalid/a/b/").origin`` is the base's, as the runtime asks.
+
+    ``with_base=False`` asks it of an absolute URL alone (the path of a ``blob:`` URL).
+    """
+    match = _SCHEME.match(ref)
+    if match is None:
+        if not with_base:
+            return False
+        return not ref.startswith("//") or _authority_is_base(ref)
+    scheme = ref[: match.end() - 1].lower()
+    rest = ref[match.end() :]
+    if scheme == "blob":
+        # A blob URL's origin is that of the URL it wraps, when that is http(s).
+        return _keeps_base_origin(rest, with_base=False)
+    if scheme != "https":
+        return False
+    if with_base and not rest.startswith("//"):
+        # The base's own scheme without a host: a path relative to the base.
+        return True
+    return _authority_is_base(rest)
+
+
+def is_plain_screen_path(ref: str) -> bool:
+    """Whether ``ref`` is a relative or root-relative path, as the runtime's ``isPlainScreenPath`` says.
+
+    It holds no control character, space, DEL or backslash, and resolving it against a URL
+    keeps that URL's origin: no scheme, no host. Dot segments (``%2e`` decoded) fold away
+    when the ref is resolved, and a leading ``..`` climbs out of the declaring screen's
+    folder, so the first segment that is not ``..`` must not hold a ``:`` either
+    (``./https:/x``, ``a/../https:/x``, ``../https:/x``).
+    """
+    if _UNSAFE_PATH_CHAR.search(ref) or not _keeps_base_origin(ref):
+        return False
+    folded: list[str] = []
+    for segment in re.split(r"[?#]", ref, maxsplit=1)[0].split("/"):
+        dot = _dot_segment(segment)
+        if segment == "" or dot == ".":
+            continue
+        if dot == ".." and folded and folded[-1] != "..":
+            folded.pop()
+        else:
+            folded.append(dot or segment)
+    return ":" not in next((segment for segment in folded if segment != ".."), "")
+
+
+def _dot_segments(ref: str) -> list[str]:
+    """The ``.`` and ``..`` segments of ``ref``'s path (before ``?``/``#``, ``%2e`` decoded), in order."""
+    dots = (_dot_segment(segment) for segment in re.split(r"[?#]", ref, maxsplit=1)[0].split("/"))
+    return [dot for dot in dots if dot is not None]
+
+
+def _dot_segment(segment: str) -> str | None:
+    """``.`` or ``..`` when ``segment`` is one, ``%2e`` decoded once in either case."""
+    decoded = re.sub("%2e", ".", segment, flags=re.IGNORECASE)
+    return decoded if decoded in (".", "..") else None
+
+
+# Where a macro value starts and ends in `_substitute_marked`'s result (the runtime's
+# VALUE_START and VALUE_END).
+_VALUE_START = ""
+_VALUE_END = ""
+_UNSAFE_VALUE = re.compile(r"[\x00-\x20\x7f\\]|%2f|%5c", re.IGNORECASE)
+
+
+def _substitute_marked(template: str, macros: Macros) -> str:
+    """:func:`substitute`, each substituted value between ``_VALUE_START`` and ``_VALUE_END``; a default is not marked."""
+    lookup = _lookup_in(macros)
+
+    def marked(name: str) -> str | None:
+        value = lookup(name)
+        return None if value is None else f"{_VALUE_START}{value}{_VALUE_END}"
+
+    return _scan(template, marked)
+
+
+# A whole reference to a name, without a default (the runtime's `withoutReferences`).
+_WHOLE_REFERENCE = re.compile(r"\$\{[A-Za-z0-9_]+\}|\$\([A-Za-z0-9_]+\)")
+# What may start or close a reference.
+_NAMING_CHAR = re.compile(r"[$(){}]")
+
+
+def _substituted_values(template: str, macros: Macros) -> list[str]:
+    """The values :func:`substitute` puts into ``template``, in order (the runtime's ``substitutedValues``)."""
+    lookup = _lookup_in(macros)
+    values: list[str] = []
+
+    def record(name: str) -> str | None:
+        value = lookup(name)
+        if value is not None:
+            values.append(value)
+        return value
+
+    _scan(template, record)
+    return values
+
+
+def _plain_macro_values(marked: str) -> bool:
+    """Whether the macro values in ``marked`` (a file :func:`_substitute_marked` expanded) are plain.
+
+    No control character, space, DEL, backslash or encoded separator (``%2f``, ``%5c``); no
+    ``.`` or ``..`` segment (``%2e`` decoded once) that a value makes or helps make; and no
+    empty value right before a ``/``. The template's own dot segments stay allowed.
+    """
+    depth = 0
+    segment = ""
+    # Whether a value wrote any part of `segment`.
+    from_value = False
+    value_start = -1
+    for i, c in enumerate(marked):
+        if c == _VALUE_START:
+            if depth == 0:
+                value_start = i
+            depth += 1
+            from_value = True
+        elif c == _VALUE_END:
+            depth -= 1
+            if depth < 0:
+                return False
+            if depth == 0:
+                value = re.sub("[]", "", marked[value_start + 1 : i])
+                if _UNSAFE_VALUE.search(value):
+                    return False
+                if value == "" and marked[i + 1 : i + 2] == "/":
+                    return False
+        elif c == "/":
+            if from_value and _dot_segment(segment) is not None:
+                return False
+            segment = ""
+            from_value = depth > 0
+        else:
+            segment += c
+            if depth > 0:
+                from_value = True
+    return depth == 0 and not (from_value and _dot_segment(segment) is not None)
+
+
+def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> str | None:
+    """An embed's file as the renderer resolves it, or ``None`` when it names none or none that may be followed.
+
+    The runtime's ``embedFile``. The node's ``file`` is substituted with the macros the node
+    hands its screen (:func:`child_macros` of the declaring instance's macros and the node's
+    list), twice so a macro whose value names another resolves too. A file the node writes
+    with a macro must come out a plain path (:func:`is_plain_screen_path`), so no macro value
+    makes it a URL or another host, and its macro values must be plain
+    (:func:`_plain_macro_values`), so none climbs out of the screens. A value may name other
+    macros only whole, so the second pass never expands a reference assembled from pieces,
+    and the expanded file holds exactly the template's own dot segments.
+    """
+    file = props.get("file")
+    if not isinstance(file, str):
+        return None
+    authored = props_of(node).get("file")
+    # The base file was substituted with the instance's macros alone; start again from what
+    # was written, unless a rule gave another file.
+    template = authored if isinstance(authored, str) and substitute(authored, macros) == file else file
+    node_macros = props.get("macros")
+    handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
+    once = substitute(template, handed)
+    ref = substitute(once, handed)
+    if ref == "":
+        return None
+    if has_macro(template):
+        # A value may name other macros, whole (`${B}`, `$(B)`), and holds no other `$`,
+        # bracket or brace; the values those names give hold none at all. So the second
+        # pass expands only what a value names, never a reference assembled from pieces
+        # or a default inside a value.
+        if any(_NAMING_CHAR.search(_WHOLE_REFERENCE.sub("", v)) for v in _substituted_values(template, handed)):
+            return None
+        if any(_NAMING_CHAR.search(v) for v in _substituted_values(once, handed)):
+            return None
+        if not is_plain_screen_path(ref):
+            return None
+        # The file as expanded holds exactly the template's own dot segments: a default
+        # the template writes is checked here too.
+        if _dot_segments(ref) != _dot_segments(_scan(template, lambda _name: "m")):
+            return None
+        if any(isinstance(v, str) and (_VALUE_START in v or _VALUE_END in v) for v in handed.values()):
+            return None
+        if not _plain_macro_values(_substitute_marked(_substitute_marked(template, handed), handed)):
+            return None
+    return ref
+
+
+def _unresolved(raw_props: dict[str, Any], macros: Macros, empty_defaults: set[str]) -> bool:
+    """Whether a prop of a node as written still holds a macro once substituted, or used one that took an empty default.
+
+    The values of a macro list are judged as they come out of :func:`child_macros`.
+    """
+    plain: dict[str, Any] = {}
+    lists: list[dict[str, Any]] = []
+    for key, value in raw_props.items():
+        if key == "macros" and isinstance(value, dict):
+            lists.append(value)
+        elif key == "actions" and isinstance(value, list):
+            rest = []
+            for action in value:
+                if isinstance(action, dict) and isinstance(action.get("macros"), dict):
+                    lists.append(action["macros"])
+                    action = {k: v for k, v in action.items() if k != "macros"}
+                rest.append(action)
+            plain[key] = rest
+        else:
+            plain[key] = value
+    if any(is_unresolved(written, substitute(written, macros), empty_defaults) for written in _strings(plain)):
+        return True
+    for node_macros in lists:
+        handed = child_macros(macros, node_macros)
+        # A name the list sets no longer comes from the screen's empty default.
+        empty = empty_defaults - set(node_macros)
+        for name, value in node_macros.items():
+            if isinstance(value, str) and is_unresolved(value, handed[name], empty):
+                return True
+    return False
 
 
 def is_unresolved(written: str, resolved: str, empty_defaults: set[str]) -> bool:
@@ -338,6 +744,21 @@ def props_of(node: dict[str, Any]) -> dict[str, Any]:
 
 _SHOWN, _HIDDEN, _UNDER_HIDDEN = 0, 1, 2
 
+# What JavaScript's String.prototype.trim() removes: its white space and line terminators.
+_JS_WHITESPACE = "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_HIDING_TEXT = re.compile(r"false|no|0", re.IGNORECASE | re.ASCII)
+
+
+def _base_visible(value: Any) -> bool:
+    """Whether a node's substituted base ``visible`` shows it, as the runtime's ``baseVisible`` reads it.
+
+    ``False`` hides it, and so does a text that reads ``false``, ``no`` or ``0`` once
+    trimmed, in any case (``${SHOW=false}`` with ``SHOW`` unset); anything else shows it.
+    """
+    if isinstance(value, str):
+        return _HIDING_TEXT.fullmatch(value.strip(_JS_WHITESPACE)) is None
+    return value is not False
+
 
 def _walk_mounted(root: Any, macros: Macros):
     """``(raw node, substituted props, state)`` for every node of one document, in document order.
@@ -349,10 +770,10 @@ def _walk_mounted(root: Any, macros: Macros):
     def walk(node: Any, chain: list[Any], state: int):
         if not isinstance(node, dict) or node.get("id") in chain:
             return
-        props = _substitute_deep(props_of(node), macros)
+        props = _substitute_props(props_of(node), macros)
         if state != _SHOWN:
             state = _UNDER_HIDDEN
-        elif props.get("visible") is False:
+        elif not _base_visible(props.get("visible")):
             state = _HIDDEN
         yield node, props, state
         if not mounts_children(node.get("type")):
@@ -376,8 +797,8 @@ def _embed_slots(doc: dict[str, Any], macros: Macros, include_hidden: bool):
     for node, props, state in _walk_mounted(doc.get("root"), macros):
         if node.get("type") != EMBED_TYPE:
             continue
-        file = props.get("file")
-        if not isinstance(file, str) or file == "":
+        file = _embed_file(node, props, macros)
+        if file is None:
             continue
         slot = None
         if state != _UNDER_HIDDEN:
@@ -389,7 +810,7 @@ def _embed_slots(doc: dict[str, Any], macros: Macros, include_hidden: bool):
         yield (
             slot,
             node,
-            substitute(file, macros),
+            file,
             node_macros if isinstance(node_macros, dict) else None,
             state != _SHOWN,
         )
@@ -406,7 +827,7 @@ def _embed_instance(
     child: dict[str, Any],
 ) -> _Instance:
     """The instance an embed slot of ``parent`` mounts for the loaded ``child`` document."""
-    passed = _child_macros(parent.macros, node_macros)
+    passed = child_macros(parent.macros, node_macros)
     # A name stays empty-defaulted unless the embed sets it; a value the
     # embed authors non-empty that comes out empty took an empty default.
     authored = props_of(node).get("macros")
@@ -415,10 +836,10 @@ def _embed_instance(
     inherited |= {
         name for name, value in authored.items() if isinstance(value, str) and value != "" and passed.get(name) == ""
     }
-    child_macros, child_empty = _resolve_screen_macros(child, passed)
+    effective, child_empty = _resolve_screen_macros(child, passed)
     return _Instance(
         doc=child,
-        macros=child_macros,
+        macros=effective,
         empty_defaults=inherited | child_empty,
         depth=parent.depth + 1,
         key=f"{parent.key}/{'h' if slot is None else slot}:{node.get('id')}",
@@ -439,12 +860,13 @@ def _walk(
     *,
     include_hidden: bool = False,
     listing: Collection[str] | None = None,
+    display_id: str = STATIC_DISPLAY_ID,
 ):
     tree = _as_tree(store)
     top_file = screen_path(draft_id)
     top_path = top_file if top_on_path else None
     provided = dict(macros or {})
-    top_macros, top_empty = _resolve_screen_macros(doc, provided)
+    top_macros, top_empty = top_screen_macros(doc, provided, display_id)
 
     def path_of(ref: str) -> str:
         """The store path of a folded ref: as given with the top on the path, else joined to the top's directory."""
@@ -461,10 +883,7 @@ def _walk(
             ntype = raw.get("type")
             channels = _node_channels(ntype, props)
             rule_channels = _rule_channels(raw.get("rules"), formulas, instance.macros)
-            unresolved = any(
-                is_unresolved(written, substitute(written, instance.macros), instance.empty_defaults)
-                for written in _strings(props_of(raw))
-            )
+            unresolved = _unresolved(props_of(raw), instance.macros, instance.empty_defaults)
             node: ExpandedNode = {
                 "screen": screen or "",
                 "instance": instance.key,
@@ -520,6 +939,7 @@ def expand(
     top_on_path: bool = False,
     include_hidden: bool = False,
     listing: Collection[str] | None = None,
+    display_id: str = STATIC_DISPLAY_ID,
 ) -> list[ExpandedNode]:
     """Every node the renderer mounts for ``doc`` (stored as ``draft_id``), per screen instance.
 
@@ -527,12 +947,22 @@ def expand(
     cycle path and embed refs resolve against its directory. ``True`` puts the
     top on the path as ``screens/<draft_id>.screen.json`` (the vectors'
     ``screenPath``-given mode). ``macros`` are the caller's values, taken
-    verbatim over the screen's defaults. ``include_hidden`` also lists the
+    verbatim over the screen's defaults; ``display_id`` is the built-in ``DID`` (the screen's ``metadata.title`` is ``DNAME``). ``include_hidden`` also lists the
     statically hidden nodes and what is under them (see the module text).
     ``store`` is a :class:`DraftStore` or a tree; with a ``listing``, an embed
     loads only when its exact path string is a member of it.
     """
-    walk = _walk(doc, store, draft_id, macros, top_on_path, set(), include_hidden=include_hidden, listing=listing)
+    walk = _walk(
+        doc,
+        store,
+        draft_id,
+        macros,
+        top_on_path,
+        set(),
+        include_hidden=include_hidden,
+        listing=listing,
+        display_id=display_id,
+    )
     return [visit.node for visit in walk]
 
 
@@ -544,6 +974,7 @@ def expanded_pvs(
     macros: Macros | None = None,
     top_on_path: bool = False,
     listing: Collection[str] | None = None,
+    display_id: str = STATIC_DISPLAY_ID,
 ) -> list[str]:
     """The PVs the runtime's collector lists for ``doc``, sorted (as JavaScript sorts) and unique.
 
@@ -554,7 +985,7 @@ def expanded_pvs(
     statically hidden node opens no subscription, so its channels are left out.
     """
     pvs: set[str] = set()
-    for _ in _walk(doc, store, draft_id, macros, top_on_path, pvs, listing=listing):
+    for _ in _walk(doc, store, draft_id, macros, top_on_path, pvs, listing=listing, display_id=display_id):
         pass
     return sorted(pvs, key=lambda name: name.encode("utf-16-be"))
 
@@ -567,10 +998,21 @@ def visits(
     macros: Macros | None = None,
     include_hidden: bool = False,
     listing: Collection[str] | None = None,
+    display_id: str = STATIC_DISPLAY_ID,
 ) -> Iterator[Visit]:
     """The walk :func:`expand` lists, in the viewer's mode, with each node's raw form beside it.
 
     A caller that judges what a node does (a write, a ref) reads the raw node
     for what was written and the expanded node for what it resolves to.
     """
-    return _walk(doc, store, draft_id, macros, False, set(), include_hidden=include_hidden, listing=listing)
+    return _walk(
+        doc,
+        store,
+        draft_id,
+        macros,
+        False,
+        set(),
+        include_hidden=include_hidden,
+        listing=listing,
+        display_id=display_id,
+    )

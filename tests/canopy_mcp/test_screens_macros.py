@@ -1,0 +1,471 @@
+"""The macro rules of the screen walk: defaults, macro lists, an embed's file and the built-in names.
+
+The shared vectors pin the walk; these pin the rules of the runtime's ``macros.ts`` that its
+vectors do not run: a reference with a default, the resolution of a macro list, the plain-path
+rule for an embed's file, and ``DID`` / ``DNAME``. Names and files are invented.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from canopy_mcp import screens
+from canopy_mcp.store import DraftStore
+from canopy_mcp.screens import (
+    has_macro,
+    substitute,
+    macro_names,
+    child_macros,
+    is_plain_screen_path,
+)
+
+
+def _screen(sid: str, *children, macros=None, title=None) -> dict:
+    return {
+        "schemaVersion": "1.0",
+        "kind": "screen",
+        "id": sid,
+        "metadata": {"title": title or sid, "source": {"type": "hand-authored"}, "size": {"width": 10, "height": 10}},
+        "macros": macros or [],
+        "root": {"id": f"{sid}-root", "type": "absolute-canvas", "props": {}, "children": list(children)},
+    }
+
+
+def _w(nid: str, ntype: str, **props) -> dict:
+    return {"id": nid, "type": ntype, "props": props}
+
+
+def _put(root: Path, key: str, doc: dict) -> None:
+    path = root / "screens" / f"{key}.screen.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _pvs(tmp_path: Path, top: dict, **kwargs) -> list[str]:
+    return screens.expanded_pvs(top, DraftStore(tmp_path), "top", **kwargs)
+
+
+# --- a reference with a default ---------------------------------------------------
+
+
+def test_a_default_applies_only_when_the_name_has_no_value():
+    assert substitute("${P=DEV:1}:X", {}) == "DEV:1:X"
+    assert substitute("$(P=DEV:1):X", {}) == "DEV:1:X"
+    assert substitute("$(P=DEV:1):X", {"P": "DEV:2"}) == "DEV:2:X"
+    assert substitute("$(P=DEV:1):X", {"P": ""}) == ":X"
+    assert substitute("$(VIS=)", {}) == ""
+
+
+def test_a_default_is_substituted_and_may_nest_either_brace():
+    assert substitute("$(A=$(B):x)", {"B": "b"}) == "b:x"
+    assert substitute("${A=$(B)}", {}) == "$(B)"
+
+
+def test_a_reference_with_an_invalid_name_stays_and_one_inside_it_is_substituted():
+    assert substitute("$(echo ${X})", {"X": "1"}) == "$(echo 1)"
+    assert substitute("$(P", {"P": "1"}) == "$(P"
+    assert substitute("${constructor}", {}) == "${constructor}"
+
+
+def test_a_reference_with_a_default_counts_as_a_macro_and_names_what_it_reads():
+    assert has_macro("${P=1}")
+    assert not has_macro("$ (P)")
+    assert macro_names("${A=$(B)}:${C}") == {"A", "B", "C"}
+
+
+def test_a_default_gives_a_pv_name_in_the_walk(tmp_path):
+    top = _screen("top", _w("a", "pv-label", pv="${SYS=ring}:A"), _w("b", "pv-label", pv="${SYS=ring}:B"))
+    assert _pvs(tmp_path, top, macros={"SYS": "booster"}) == ["booster:A", "booster:B"]
+    assert _pvs(tmp_path, top) == ["ring:A", "ring:B"]
+    nodes = screens.expand(top, DraftStore(tmp_path), "top")
+    assert [n["unresolvedMacro"] for n in nodes if n["nodeId"] in ("a", "b")] == [False, False]
+
+
+def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising():
+    deep = "$(" * 1200
+    assert substitute(deep, {}) == deep
+    assert not has_macro(deep)
+    assert macro_names(deep) == set()
+    closed = "$(" * 1200 + "-" + ")" * 1200
+    assert substitute(closed, {}) == closed
+    assert substitute("${A=" * 1200 + "x" + "}" * 1200 + ":${B}", {"B": "b"}).endswith(":b")
+
+
+def test_a_default_nests_32_deep_and_a_deeper_one_is_taken_as_written():
+    def nested(levels: int) -> str:
+        return "${A=" * levels + "${B}" + "}" * levels
+
+    assert substitute(nested(32), {"B": "b"}) == "b"
+    assert substitute(nested(33), {"B": "b"}) == "${B}"
+    assert has_macro(nested(1200))
+
+
+def test_a_brace_that_never_closes_is_no_reference():
+    assert substitute("$(A{)", {"A": "1"}) == "$(A{)"
+    assert substitute("$(A\\))", {}) == "$(A\\))"
+    assert substitute("$(A=(b)c)", {}) == "(b)c"
+    assert substitute("$(A=x)", {"A": "1"}) == "1"
+
+
+def test_a_screen_nesting_braces_past_the_interpreters_depth_walks(tmp_path):
+    braces = "$(" * 1200
+    deep = _screen("top", _w("a", "pv-label", pv=braces), _w("b", "pv-label", pv="${A=" * 1200 + "${B}" + "}" * 1200))
+    assert _pvs(tmp_path, deep) == [braces]
+    nodes = screens.expand(deep, DraftStore(tmp_path), "top")
+    assert [n["unresolvedMacro"] for n in nodes if n["nodeId"] in ("a", "b")] == [True, True]
+
+
+# --- the macro list of an embed ------------------------------------------------------
+
+
+def test_a_value_reads_the_list_before_the_parent():
+    parent = {"SECTOR": "", "RACK": "R9"}
+    listed = {"GC": "${SECTOR}:GC1", "PC": "$(SECTOR)S:PC1", "SPARE": "${RACK}:X", "SECTOR": "AB01"}
+    assert child_macros(parent, listed) == {
+        "SECTOR": "AB01",
+        "RACK": "R9",
+        "GC": "AB01:GC1",
+        "PC": "AB01S:PC1",
+        "SPARE": "R9:X",
+    }
+
+
+def test_chains_in_the_list_resolve_in_any_order():
+    assert child_macros({}, {"A": "${B}a", "B": "${C}b", "C": "c"}) == {"A": "cba", "B": "cb", "C": "c"}
+
+
+def test_the_name_being_defined_reads_the_parent():
+    assert child_macros({"P": "DEV"}, {"P": "${P}:SUB"}) == {"P": "DEV:SUB"}
+    assert child_macros({}, {"VIS": "$(VIS=false)"}) == {"VIS": "false"}
+    assert child_macros({"VIS": "true"}, {"VIS": "$(VIS=false)"}) == {"VIS": "true"}
+
+
+def test_a_cycle_in_the_list_ends_with_its_references_left():
+    out = child_macros({}, {"A": "${B}x", "B": "${A}y"})
+    assert has_macro(out["A"]) and has_macro(out["B"])
+
+
+def test_a_list_of_an_embed_reads_its_own_names_in_the_walk(tmp_path):
+    _put(tmp_path, "leaf", _screen("leaf", _w("l", "pv-label", pv="${GC}")))
+    top = _screen(
+        "top",
+        _w("e", "embedded-display", file="leaf.screen.json", macros={"GC": "${SECTOR}:GC1", "SECTOR": "AB01"}),
+        macros=[{"name": "SECTOR", "default": ""}],
+    )
+    nodes = screens.expand(top, DraftStore(tmp_path), "top")
+    embed = next(n for n in nodes if n["nodeId"] == "e")
+    # prop substitution leaves the list as written; the node is not flagged for names the list resolves
+    assert embed["props"]["macros"] == {"GC": "${SECTOR}:GC1", "SECTOR": "AB01"}
+    assert embed["unresolvedMacro"] is False
+    assert _pvs(tmp_path, top) == ["AB01:GC1"]
+
+
+def test_a_list_value_nobody_defines_flags_the_embed(tmp_path):
+    _put(tmp_path, "leaf", _screen("leaf", _w("l", "pv-label", pv="${GC}")))
+    top = _screen("top", _w("e", "embedded-display", file="leaf.screen.json", macros={"GC": "${NOBODY}:GC1"}))
+    embed = next(n for n in screens.expand(top, DraftStore(tmp_path), "top") if n["nodeId"] == "e")
+    assert embed["unresolvedMacro"] is True
+    assert _pvs(tmp_path, top) == []
+
+
+def test_the_macros_of_an_open_display_action_are_left_as_written(tmp_path):
+    action = {"type": "open_display", "file": "${F}.screen.json", "macros": {"A": "${S}:X", "S": "AB01"}}
+    top = _screen("top", _w("b", "regular-button", actions=[action, {"type": "write_pv", "pvName": "${S}:Y"}]))
+    node = next(
+        n for n in screens.expand(top, DraftStore(tmp_path), "top", macros={"F": "f", "S": ""}) if n["nodeId"] == "b"
+    )
+    assert node["props"]["actions"] == [
+        {"type": "open_display", "file": "f.screen.json", "macros": {"A": "${S}:X", "S": "AB01"}},
+        {"type": "write_pv", "pvName": ":Y"},
+    ]
+    assert node["unresolvedMacro"] is False
+
+
+# --- the file of an embed ---------------------------------------------------------
+
+
+def _embedding(tmp_path: Path, file: str, macros=None, **given) -> list[str]:
+    _put(tmp_path, "leaf", _screen("leaf", _w("l", "pv-label", pv="LEAF")))
+    _put(tmp_path, "sub/leaf", _screen("leaf", _w("l", "pv-label", pv="SUBLEAF")))
+    props = {"file": file}
+    if macros is not None:
+        props["macros"] = macros
+    top = _screen("top", _w("e", "embedded-display", **props))
+    return _pvs(tmp_path, top, macros=given)
+
+
+def test_the_file_reads_the_macros_of_the_node_over_the_parents(tmp_path):
+    assert _embedding(tmp_path, "${DIR}leaf.screen.json", {"DIR": "sub/"}, DIR="") == ["SUBLEAF"]
+    assert _embedding(tmp_path, "${DIR}leaf.screen.json", {"DIR": "${BASE}/"}, BASE="sub") == ["SUBLEAF"]
+    assert _embedding(tmp_path, "${NAME=leaf}.screen.json") == ["LEAF"]
+
+
+def test_a_file_written_with_a_macro_is_followed_only_as_a_plain_path(tmp_path):
+    for root in ("sub/leaf.screen.json", "/leaf.screen.json", "leaf.screen.json"):
+        assert _embedding(tmp_path, "${ROOT}", None, ROOT=root) != [], root
+    refused = [
+        "https://host/leaf.screen.json",
+        "https:/leaf.screen.json",
+        "file:leaf.screen.json",
+        "//host/leaf.screen.json",
+        "/\\host/leaf.screen.json",
+        "sub\\leaf.screen.json",
+        "./https:/leaf.screen.json",
+        "x/../https:/leaf.screen.json",
+        "./x/../https:/leaf.screen.json",
+        "./file:leaf.screen.json",
+        # a value may hold no dot segment, not even a harmless one
+        "./sub/leaf.screen.json",
+        "../screens/leaf.screen.json",
+        "sub/../leaf.screen.json",
+    ]
+    for root in refused:
+        assert _embedding(tmp_path, "${ROOT}", None, ROOT=root) == [], root
+
+
+def test_a_scheme_behind_a_dot_segment_is_a_url_once_folded(tmp_path):
+    for root in ("./https:", "x/../https:", "./x/../https:", "../https:"):
+        assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT=root) == [], root
+    assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT="sub") == ["SUBLEAF"]
+    for root in ("./sub", "../screens/sub", "sub/."):
+        assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT=root) == [], root
+
+
+def test_a_file_written_without_a_macro_is_not_judged_by_this_rule(tmp_path):
+    # An embed with no macro in its file is resolved like any ref: it lands under screens/ or not at all.
+    assert _embedding(tmp_path, "leaf.screen.json") == ["LEAF"]
+    assert _embedding(tmp_path, "./leaf.screen.json") == ["LEAF"]
+
+
+# The runtime's isPlainScreenPath, case for case: every case of its collectPVs.test.ts, then
+# cases that pin the URL parser's reading (each checked against the runtime's function).
+PLAIN_PATH_PARITY = [
+    # collectPVs.test.ts
+    ("a/https:/x", True),
+    ("a\\..\\https:/x", False),
+    ("\\\t\\evil.example/x.json", False),
+    ("/\n/evil.example/x.json", False),
+    ("\u0001\\\\evil.example/x.json", False),
+    ("\u0001//evil.example/x.json", False),
+    ("//evil.example/x.json", False),
+    ("\\\\evil.example/x.json", False),
+    ("a\\b.screen.json", False),
+    ("a\u007f/b.screen.json", False),
+    ("a b.screen.json", False),
+    ("JaVaScRiPt:alert(1)", False),
+    # a scheme once the dot segments fold, a leading `..` included
+    ("../https:/x", False),
+    ("../../https:/x", False),
+    ("./a:leaf", False),
+    ("x/../a:leaf", False),
+    ("%2e%2e/a:leaf", False),
+    ("/a:leaf", False),
+    # a scheme as written, even when a later `..` would fold it away
+    ("a:b/../c", False),
+    ("a:leaf", False),
+    ("http://host/leaf", False),
+    ("data:,x", False),
+    # the base's own scheme without a host is a path on the base
+    ("https:/../x", True),
+    ("https:x", False),
+    # a host: only the base's own keeps the origin
+    ("//host/leaf", False),
+    ("///host/leaf", False),
+    ("//x.invalid/leaf", True),
+    ("//X.INVALID:443/leaf", False),
+    ("//u@x.invalid/leaf", True),
+    ("//x.invalid:80/leaf", False),
+    ("//:443/leaf", False),
+    ("https://x.invalid/../leaf", False),
+    ("blob:https://x.invalid/../../leaf", True),
+    ("blob:https://host/leaf", False),
+    ("blob:leaf", False),
+    # paths
+    (" leaf.screen.json", False),
+    ("leaf.screen.json", True),
+    ("./sub/leaf.screen.json", True),
+    ("../sub/leaf.screen.json", True),
+    ("/sub/leaf.screen.json", True),
+    ("sub/a:b.screen.json", True),
+    ("sub/../leaf.screen.json", True),
+    ("leaf.screen.json?x=a:b", True),
+    ("", True),
+]
+
+
+@pytest.mark.parametrize("ref, plain", PLAIN_PATH_PARITY)
+def test_the_plain_path_rule_is_the_runtimes(ref, plain):
+    assert is_plain_screen_path(ref) is plain
+
+
+_F = "${F}"
+_ROOT = "${ROOT}/panel.screen.json"
+_SHARED = "../shared/${NAME}.screen.json"
+# The runtime's embedFile, case for case from its collectPVs.test.ts: (the node's file as
+# written, the substituted props, the instance's macros, the file it loads or None).
+EMBED_FILE_PARITY = [
+    ("a.screen.json", {"file": 7}, {}, None),
+    ("$(K).screen.json", {"file": "b.screen.json"}, {"K": "b"}, "b.screen.json"),
+    ("", {"file": ""}, {}, None),
+    *[
+        (_ROOT, {"file": f"{root}/panel.screen.json"}, {"ROOT": root}, None)
+        for root in ("./https:", "x/../https:", "../https:", "./x")
+    ],
+    (_ROOT, {"file": "x/panel.screen.json"}, {"ROOT": "x"}, "x/panel.screen.json"),
+    *[
+        (_F, {"file": value}, {"F": value}, None)
+        for value in (
+            "\\\t\\evil.example/x.json",
+            "/\n/evil.example/x.json",
+            "\u0001\\\\evil.example/x.json",
+            "\u0001//evil.example/x.json",
+            "//evil.example/x.json",
+            "\\\\evil.example/x.json",
+            "a\\b.screen.json",
+            "a\u007f/b.screen.json",
+            "a b.screen.json",
+            "JaVaScRiPt:alert(1)",
+        )
+    ],
+    *[
+        (_ROOT, {"file": f"{root}/panel.screen.json"}, {"ROOT": root}, None)
+        for root in ("../x", "x/../../y", "%2e%2e/x", "%2E%2E/x", ".%2E/x")
+    ],
+    ("../${D}/panel.screen.json", {"file": "../lib/panel.screen.json"}, {"D": "lib"}, "../lib/panel.screen.json"),
+    ("../${D}/panel.screen.json", {"file": "../../panel.screen.json"}, {"D": ".."}, None),
+    ("../lib/panel.screen.json", {"file": "../lib/panel.screen.json"}, {}, "../lib/panel.screen.json"),
+    *[
+        (_SHARED, {"file": f"../shared/{name}.screen.json"}, {"NAME": name}, None)
+        for name in ("x/../../y", "..%2F..", "%2E%2e/secret", "a%5Cb", "./x")
+    ],
+    (_SHARED, {"file": "../shared/magnet.screen.json"}, {"NAME": "magnet"}, "../shared/magnet.screen.json"),
+    (_SHARED, {"file": "../shared/sub/magnet.screen.json"}, {"NAME": "sub/magnet"}, "../shared/sub/magnet.screen.json"),
+    ("${DIR}/panel.screen.json", {"file": "/panel.screen.json"}, {"DIR": ""}, None),
+    ("lib/${NAME}", {"file": "lib/"}, {"NAME": ""}, "lib/"),
+    ("a/%2${X}%2e/panel.screen.json", {"file": "a/%2e%2e/panel.screen.json"}, {"X": "e"}, None),
+    ("a/.${X}/panel.screen.json", {"file": "a/../panel.screen.json"}, {"X": "."}, None),
+    ("${A}/panel.screen.json", {"file": "${B}/panel.screen.json"}, {"A": "${B}", "B": ".."}, None),
+    # a value that holds the marks the check reads
+    (_F, {"file": "a\ue000b"}, {"F": "a\ue000b"}, None),
+]
+
+
+def _twice(template: str, macros: dict, file):
+    """A case of the runtime's "a file expanded twice": the base file is the template substituted once."""
+    return (template, {"file": substitute(template, macros)}, macros, file)
+
+
+# collectPVs.test.ts, "a file expanded twice": the second pass expands only what a value
+# names whole, never a reference assembled from pieces or a default inside a value.
+EMBED_FILE_PARITY += [
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": ".."}, None),
+    _twice("${A}B}/panel.screen.json", {"A": "${", "B": ".."}, None),
+    _twice("${A}B)/panel.screen.json", {"A": "$(", "B": ".."}, None),
+    _twice("${A}(B)/panel.screen.json", {"A": "$", "B": ".."}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "%2E%2e"}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "a\\b"}, None),
+    _twice("/${A}{B}/panel.screen.json", {"A": "$", "B": "/evil.example"}, None),
+    _twice("${A}{B}/panel.screen.json", {"A": "$", "B": "https://evil.example"}, None),
+    _twice("${A}/panel.screen.json", {"A": "${B=..}"}, None),
+    _twice("${A}/panel.screen.json", {"A": "$(B=../x)"}, None),
+    _twice("${A}/panel.screen.json", {"A": "$(B)", "B": ".."}, None),
+    _twice("${A}.screen.json", {"A": "Sector(3)"}, None),
+    _twice("${A}.screen.json", {"A": "x{y}"}, None),
+    _twice("${A}/panel.screen.json", {"A": "${B}", "B": "${C}", "C": "x"}, None),
+    _twice("${A}", {"A": "${L}/$(M).screen.json", "L": "lib", "M": "leaf"}, "lib/leaf.screen.json"),
+    _twice("${A}.screen.json", {"A": "magnet", "DESC": "Sector (3) ${X}"}, "magnet.screen.json"),
+    _twice("${F=shared/x}/panel.screen.json", {}, "shared/x/panel.screen.json"),
+    _twice("../${F=shared}/panel.screen.json", {}, "../shared/panel.screen.json"),
+    _twice("${F=../x}/panel.screen.json", {}, None),
+    _twice("${F=%2e%2E}/panel.screen.json", {}, None),
+    _twice("${F=x/./y}/panel.screen.json", {}, None),
+    _twice("../../${N}/./panel.screen.json", {"N": "a/b"}, "../../a/b/./panel.screen.json"),
+]
+
+
+@pytest.mark.parametrize("written, props, macros, file", EMBED_FILE_PARITY)
+def test_the_file_of_an_embed_is_the_runtimes(written, props, macros, file):
+    node = {"id": "e", "type": "embedded-display", "props": {"file": written}}
+    assert screens._embed_file(node, props, macros) == file
+
+
+# --- the built-in names ----------------------------------------------------------------
+
+
+def test_did_and_dname_are_given_to_the_top_screen_and_its_embeds(tmp_path):
+    _put(
+        tmp_path,
+        "leaf",
+        _screen("leaf", _w("l", "pv-label", pv="loc://${DID}_${DNAME}"), _w("m", "pv-label", pv="${DID}:X")),
+    )
+    top = _screen("top", _w("e", "embedded-display", file="leaf.screen.json"), title="Main panel")
+    nodes = screens.expand(top, DraftStore(tmp_path), "top")
+    leaf = {n["nodeId"]: n for n in nodes if n["screen"] == "leaf"}
+    assert leaf["l"]["props"]["pv"] == f"loc://{screens.STATIC_DISPLAY_ID}_Main panel"
+    assert leaf["l"]["macros"]["DNAME"] == "Main panel"
+    assert leaf["m"]["unresolvedMacro"] is False
+    # a local variable is no subscription; the machine channel it prefixes is
+    assert _pvs(tmp_path, top) == [f"{screens.STATIC_DISPLAY_ID}:X"]
+
+
+def test_the_id_is_the_same_in_every_walk_unless_one_is_given(tmp_path):
+    top = _screen("top", _w("m", "pv-label", pv="${DID}:X"))
+    assert _pvs(tmp_path, top) == _pvs(tmp_path, top) == ["WD1:X"]
+    assert _pvs(tmp_path, top, display_id="WD7") == ["WD7:X"]
+
+
+def test_the_built_ins_win_over_a_declared_or_given_macro(tmp_path):
+    top = _screen(
+        "top",
+        _w("m", "pv-label", pv="${DID}${DNAME}"),
+        macros=[{"name": "DID", "default": ""}, {"name": "DNAME", "default": "declared"}],
+        title="T",
+    )
+    (node,) = [
+        n for n in screens.expand(top, DraftStore(tmp_path), "top", macros={"DNAME": "given"}) if n["nodeId"] == "m"
+    ]
+    assert node["props"]["pv"] == "WD1T"
+    assert node["unresolvedMacro"] is False
+
+
+# --- what the library report takes from the walk -------------------------------------
+
+
+def _library_report(tmp_path: Path, **docs: dict) -> dict:
+    from canopy_mcp import report
+
+    for key, doc in docs.items():
+        _put(tmp_path, key, doc)
+    return report.report_for_tree(tmp_path, served_at="library")
+
+
+def test_an_open_display_row_names_the_file_the_action_opens(tmp_path):
+    action = {
+        "type": "open_display",
+        "file": "${TARGET}.screen.json",
+        "macros": {"TARGET": "${BASE}-view", "BASE": "pump"},
+    }
+    document = _library_report(
+        tmp_path,
+        main=_screen("main", _w("b", "regular-button", actions=[action])),
+        **{"pump-view": _screen("pump-view")},
+    )
+    (row,) = document["openDisplays"]
+    assert (row["file"], row["target"]) == ("pump-view.screen.json", "pump-view")
+    main = next(screen for screen in document["screens"] if screen["id"] == "main")
+    assert main["unresolvedRefs"] == []
+
+
+def test_the_built_in_names_are_no_macro_a_url_sets(tmp_path):
+    document = _library_report(
+        tmp_path,
+        main=_screen("main", _w("l", "pv-label", pv="${DID}:${SIDE}"), macros=[{"name": "SIDE", "default": "A"}]),
+    )
+    main = next(screen for screen in document["screens"] if screen["id"] == "main")
+    assert [m["name"] for m in main["urlMacros"]] == ["SIDE"]
+
+
+def test_a_scrollbar_is_a_write_binding_of_its_channel(tmp_path):
+    document = _library_report(tmp_path, main=_screen("main", _w("s", "pv-scrollbar", pv="DEV:SET")))
+    assert [(r["kind"], r["pvResolved"]) for r in document["writeBindings"]] == [("pv-scrollbar", "DEV:SET")]

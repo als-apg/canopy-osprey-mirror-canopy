@@ -220,11 +220,11 @@ def test_macro_pattern_is_ascii_like_js_word(tmp_path):
     ]
 
 
-# --- statically hidden nodes (base ``visible: false``) ------------------------
+# --- statically hidden nodes (a base ``visible`` that hides) ------------------
 #
 # The runtime, the renderer and ``expand`` share one rule, pinned by the vectors'
-# "hidden nodes" case: a node whose base props carry ``visible: false`` is
-# neither listed nor descended into, and a hidden embed keeps its index without
+# "hidden nodes" case: a node whose base props carry a ``visible`` that hides it
+# (``false``, or a text reading ``false``/``no``/``0``) is neither listed nor descended into, and a hidden embed keeps its index without
 # being expanded. ``include_hidden=True`` is canopy's alone (the safety
 # listings), so the keys it adds are pinned here and nowhere else.
 
@@ -244,10 +244,10 @@ def test_hidden_nodes_are_not_listed(tmp_path):
     _put(tmp_path, "h/leaf", _screen("leaf", _w("lf", "pv-label", pv="LEAF")))
     top = _hidden_top()
     nodes = screens.expand(top, DraftStore(tmp_path), "h/top")
-    # only a boolean false hides, as the renderer's `visible !== false`
-    assert {n["nodeId"]: n["hidden"] for n in nodes} == {"top-root": False, "shown": False, "ruled": False}
+    # a substituted text that reads false hides too, as the runtime's baseVisible
+    assert {n["nodeId"]: n["hidden"] for n in nodes} == {"top-root": False, "shown": False}
     # a hidden node opens no subscription
-    assert screens.expanded_pvs(top, DraftStore(tmp_path), "h/top") == ["RULED", "SHOWN"]
+    assert screens.expanded_pvs(top, DraftStore(tmp_path), "h/top") == ["SHOWN"]
 
 
 def test_include_hidden_lists_hidden_nodes_and_marks_them(tmp_path):
@@ -259,7 +259,7 @@ def test_include_hidden_lists_hidden_nodes_and_marks_them(tmp_path):
         ("", "off", True),
         ("", "inner", True),
         ("", "offembed", True),
-        ("", "ruled", False),
+        ("", "ruled", True),
         ("/0:offembed", "leaf-root", True),
         ("/0:offembed", "lf", True),
     ]
@@ -291,6 +291,49 @@ def test_include_hidden_keys_of_the_vector_case(tmp_path):
     # the shown nodes are the same rows, in the same order, in both walks
     assert [n for n in nodes if not n["hidden"]] == shown
     assert all(n["hidden"] is False for n in shown)
+
+
+@pytest.mark.parametrize(
+    "visible, shown",
+    [
+        (False, False),
+        ("false", False),
+        ("FALSE", False),
+        (" no ", False),
+        ("nO", False),
+        ("0", False),
+        ("\ufefffalse\u3000", False),
+        ("${SHOW=false}", False),
+        (True, True),
+        (None, True),
+        (0, True),
+        ("true", True),
+        ("off", True),
+        ("00", True),
+        ("", True),
+        ("no way", True),
+        # trimmed as JavaScript trims, read as JavaScript reads `/i` on ASCII
+        ("\x1cfalse", True),
+        ("\x85no", True),
+        ("fal\u017fe", True),
+        ("${SHOW=true}", True),
+    ],
+)
+def test_a_visible_hides_as_the_runtime_reads_it(tmp_path, visible, shown):
+    _put(tmp_path, "h/leaf", _screen("leaf", _w("lf", "pv-label", pv="LEAF")))
+    top = _screen(
+        "top",
+        _w("g", "group", visible=visible, children=[_w("in", "pv-label", pv="IN")]),
+        _w("e", "embedded-display", visible=visible, file="leaf.screen.json"),
+        _w("after", "embedded-display", file="leaf.screen.json"),
+    )
+    nodes = screens.expand(top, DraftStore(tmp_path), "h/top")
+    listed = {(n["instance"], n["nodeId"]) for n in nodes}
+    assert (("", "in") in listed) is shown
+    assert (("/0:e", "lf") in listed) is shown
+    # a hidden embed keeps its index: the next one is /1 either way
+    assert ("/1:after", "lf") in listed
+    assert screens.expanded_pvs(top, DraftStore(tmp_path), "h/top") == (["IN", "LEAF"] if shown else ["LEAF"])
 
 
 def test_a_hidden_embed_without_a_file_reserves_no_index(tmp_path):

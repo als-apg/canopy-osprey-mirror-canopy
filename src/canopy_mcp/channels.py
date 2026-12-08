@@ -42,8 +42,10 @@ MAPPED_TYPES: tuple[str, ...] = (
     "pv-label",
     "pv-led",
     "pv-meter",
+    "pv-multi-state-led",
     "pv-progress-bar",
     "pv-radio-group",
+    "pv-scrollbar",
     "pv-slider",
     "pv-spinbox",
     "pv-tabs",
@@ -57,6 +59,7 @@ MAPPED_TYPES: tuple[str, ...] = (
     "related-display-button",
     "scroll-area",
     "shell-command-button",
+    "strip-chart",
     "tabs",
     "text-label",
     "waveform-plot",
@@ -84,6 +87,7 @@ WRITE_CAPABLE_TYPES: frozenset[str] = frozenset(
         "pv-enum-combobox",
         "pv-spinbox",
         "pv-radio-group",
+        "pv-scrollbar",
     }
 )
 _RENDERER_NATIVE_TYPES = frozenset({"absolute-canvas", EMBED_TYPE})
