@@ -16,14 +16,14 @@ this module.
 - :func:`visits` is the walk itself, raw node beside expanded node, for the
   callers that judge what a node does (the write-binding listing).
 
-**Hidden nodes.** A node whose substituted base props carry the boolean
-``visible: false`` is neither listed nor descended into, and its channels are
-not collected: the rule the runtime, the renderer and the vectors share. An
-embed takes its index from that walk alone: a hidden embed that names a file
-keeps the index it would have had and is not expanded, an embed under a hidden
-node takes none. ``include_hidden=True`` (the safety listings) also lists the
-hidden nodes and what is under them, with ``hidden: true``, and expands their
-embeds. The indices do not move: a hidden embed's instance uses the index it
+**Hidden nodes.** A node whose substituted base props carry a ``visible`` that
+hides it (``false``, or a text that reads ``false``, ``no`` or ``0``) is neither
+listed nor descended into, and its channels are not collected: the rule the
+runtime, the renderer and the vectors share. An embed takes its index from that
+walk alone: a hidden embed that names a file keeps the index it would have had
+and is not expanded, an embed under a hidden node takes none.
+``include_hidden=True`` (the safety listings) also lists the hidden nodes and
+what is under them, with ``hidden: true``, and expands their embeds. The indices do not move: a hidden embed's instance uses the index it
 reserved (``/0:E1``), an embed under a hidden node has none and is keyed
 ``<parent>/h:<node id>``.
 
@@ -136,8 +136,8 @@ class ExpandedNode(TypedDict):
     instance's effective macros), ``unresolvedMacro`` (a substituted prop string
     still holds ``${`` or ``$(``, or a macro it uses took an empty default) and
     ``hidden`` (the node, an ancestor or an embedding node carries a base
-    ``visible: false``; only ``include_hidden=True`` lists such a node, so it is
-    ``False`` on every node of the default walk).
+    ``visible`` that hides it; only ``include_hidden=True`` lists such a node, so
+    it is ``False`` on every node of the default walk).
     """
 
     screen: str
@@ -702,6 +702,21 @@ def props_of(node: dict[str, Any]) -> dict[str, Any]:
 
 _SHOWN, _HIDDEN, _UNDER_HIDDEN = 0, 1, 2
 
+# What JavaScript's String.prototype.trim() removes: its white space and line terminators.
+_JS_WHITESPACE = "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_HIDING_TEXT = re.compile(r"false|no|0", re.IGNORECASE | re.ASCII)
+
+
+def _base_visible(value: Any) -> bool:
+    """Whether a node's substituted base ``visible`` shows it, as the runtime's ``baseVisible`` reads it.
+
+    ``False`` hides it, and so does a text that reads ``false``, ``no`` or ``0`` once
+    trimmed, in any case (``${SHOW=false}`` with ``SHOW`` unset); anything else shows it.
+    """
+    if isinstance(value, str):
+        return _HIDING_TEXT.fullmatch(value.strip(_JS_WHITESPACE)) is None
+    return value is not False
+
 
 def _walk_mounted(root: Any, macros: Macros):
     """``(raw node, substituted props, state)`` for every node of one document, in document order.
@@ -716,7 +731,7 @@ def _walk_mounted(root: Any, macros: Macros):
         props = _substitute_props(props_of(node), macros)
         if state != _SHOWN:
             state = _UNDER_HIDDEN
-        elif props.get("visible") is False:
+        elif not _base_visible(props.get("visible")):
             state = _HIDDEN
         yield node, props, state
         if not mounts_children(node.get("type")):
