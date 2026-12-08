@@ -306,7 +306,7 @@
             "nodeId": "m5",
             "type": "embedded-display",
             "props": {
-              "file": "${LEAFNAME}.screen.json",
+              "file": "leaf.screen.json",
               "macros": {
                 "DEV": "${P}:7",
                 "OVR": "node"

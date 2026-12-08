@@ -40,7 +40,10 @@ keeps its index, as the renderer shows an error box there.
 
 **Macros** follow the runtime's ``macros.ts``. A reference is ``${NAME}`` or
 ``$(NAME)``, with an optional default (``${NAME=text}``) that applies when the
-name has no value. The macro list of an embedded display (``props.macros``) and
+name has no value. Text is scanned again from the start after each replacement, so a
+value may name another macro and a name may be built of references (``$(P$(I))``); an
+escaped reference (``\\$(NAME)``) stays text. An embed's ``file`` is the exception: it is
+expanded in passes of one replacement each, with no escapes. The macro list of an embedded display (``props.macros``) and
 of an ``open_display`` action (``actions[*].macros``) is left as written by
 prop substitution; :func:`child_macros` resolves it when the list is applied: a
 value reads another name of the same list first, then the parent, and a
@@ -98,9 +101,11 @@ __all__ = [
     "is_plain_screen_path",
     "is_unresolved",
     "macro_names",
+    "open_display_target",
     "props_of",
     "raw_channels",
     "substitute",
+    "substitute_once",
     "top_screen_macros",
     "visits",
 ]
@@ -115,6 +120,8 @@ _MAX_DEFAULT_PASSES = 5
 # How deep defaults nest before one is taken as written. The runtime has no bound short of
 # its call stack (a few thousand levels); no screen nests defaults anywhere near this deep.
 _MAX_DEFAULT_NESTING = 32
+# Phoebus `MacroHandler.MAX_RECURSION`: replacements before a text counts as never resolving.
+_MAX_REPLACEMENTS = 100
 
 #: The built-in macros of a top screen (Phoebus ``$(DID)`` and ``$(DNAME)``).
 DISPLAY_ID_MACRO = "DID"
@@ -191,12 +198,22 @@ def _lookup_in(macros: Macros) -> _Lookup:
     return lookup
 
 
-def _scan(template: str, lookup: _Lookup, names: set[str] | None = None, depth: int = 0) -> str:
+def _scan(
+    template: str,
+    lookup: _Lookup,
+    names: set[str] | None = None,
+    depth: int = 0,
+    *,
+    marked_names: bool = False,
+) -> str:
     """``template`` with each reference replaced by its value, else by its default (itself scanned), else as written.
 
-    Values are not scanned again. With ``names``, the name of every reference met (a
-    default's included) is added to it. A default nested deeper than
-    ``_MAX_DEFAULT_NESTING`` is taken as written, unscanned.
+    One pass with no escapes: the expansion of an embed's file (:func:`substitute_once`) and
+    of the helpers that check it. Values are not scanned again. With ``names``, the name of
+    every reference met (a default's included) is added to it. With ``marked_names``, a name
+    is read without the value marks in it (:func:`_substitute_marked`), so a name built of a
+    value (``$(P$(I))``, second pass) is the one :func:`substitute_once` reads. A default
+    nested deeper than ``_MAX_DEFAULT_NESTING`` is taken as written, unscanned.
     """
     if "$" not in template or depth > _MAX_DEFAULT_NESTING:
         return template
@@ -211,6 +228,8 @@ def _scan(template: str, lookup: _Lookup, names: set[str] | None = None, depth: 
         body = template[i + 2 : end]
         eq = body.find("=")
         name = body[:eq] if eq > 0 else body
+        if marked_names:
+            name = _VALUE_MARKS.sub("", name)
         if not _NAME_RE.fullmatch(name):
             # Not a reference; one may still sit inside it.
             i = template.find("$", i + 2)
@@ -220,16 +239,70 @@ def _scan(template: str, lookup: _Lookup, names: set[str] | None = None, depth: 
         value = lookup(name)
         if value is not None or eq > 0:
             out.append(template[done:i])
-            out.append(value if value is not None else _scan(body[eq + 1 :], lookup, names, depth + 1))
+            if value is None:
+                value = _scan(body[eq + 1 :], lookup, names, depth + 1, marked_names=marked_names)
+            out.append(value)
             done = end + 1
         i = template.find("$", end + 1)
     return template if done == 0 else "".join(out) + template[done:]
 
 
+def _expand(template: str, lookup: _Lookup) -> str:
+    """``template`` expanded as Phoebus' ``MacroHandler.replace`` does (the runtime's ``expandWith``).
+
+    Each reference is replaced by its value, else by its default, else left as written, and
+    the scan starts again from the beginning after each replacement, so a value that holds a
+    reference (``B=$(A)b``) and a name built of references (``$(P$(I))``) resolve too. A
+    ``$`` with a backslash right before it starts no reference, and every ``\\$`` becomes
+    ``$`` at the end. A text that needs more than ``_MAX_REPLACEMENTS`` replacements (a
+    cycle) is given back as written.
+    """
+    if "$" not in template:
+        return template
+    text = template
+    replaced = 0
+    i = text.find("$")
+    while 0 <= i < len(text) - 1:
+        if i > 0 and text[i - 1] == "\\":
+            i = text.find("$", i + 1)
+            continue
+        end = _closing_brace(text, i + 1)
+        if end < 0:
+            i = text.find("$", i + 1)
+            continue
+        body = text[i + 2 : end]
+        eq = body.find("=")
+        name = body[:eq] if eq > 0 else body
+        is_name = _NAME_RE.fullmatch(name) is not None
+        value = lookup(name) if is_name else None
+        if value is None and not (eq > 0 and is_name):
+            # Not a reference, or one with no value: scan on inside it.
+            i = text.find("$", i + 2)
+            continue
+        replaced += 1
+        if replaced > _MAX_REPLACEMENTS:
+            return template
+        text = text[:i] + (value if value is not None else body[eq + 1 :]) + text[end + 1 :]
+        i = text.find("$")
+    return text.replace("\\$", "$")
+
+
 def substitute(template: str, macros: Macros) -> str:
     """``template`` with every reference ``macros`` names replaced, else its default, else as written.
 
-    Values are not scanned again, so a value holding ``${X}`` does not recurse.
+    The runtime's ``substituteMacros``. An escaped reference (``\\$(NAME)``) is the text
+    ``$(NAME)``. Values are scanned again (``B=$(A)b``) and a name may be built of
+    references (``$(P$(I))``), as in Phoebus; a reference that never resolves (a cycle) is
+    given back as written. An embed's file is not expanded so: see :func:`substitute_once`.
+    """
+    return _expand(template, _lookup_in(macros))
+
+
+def substitute_once(template: str, macros: Macros) -> str:
+    """``template`` with each reference replaced in one pass, with no escapes (the runtime's ``substituteOnce``).
+
+    How an embed's file is expanded (:func:`_embed_file`); the helpers that check it follow
+    it step for step.
     """
     return _scan(template, _lookup_in(macros))
 
@@ -355,13 +428,30 @@ def child_macros(parent: Macros, node_macros: dict[str, Any] | None) -> Macros:
             def lookup(ref: str, name: str = name) -> str | None:
                 return own[ref] if ref != name and ref in own else from_parent(ref)
 
-            nxt = _scan(current, lookup)
+            nxt = _expand(current, lookup)
             if nxt != current:
                 own[name] = nxt
                 changed = True
         if not changed:
             break
     return {**parent, **own}
+
+
+def open_display_target(action: dict[str, Any], macros: Macros) -> tuple[str, Macros]:
+    """The file an ``open_display`` action opens under ``macros``, and the macros the opened screen gets.
+
+    The runtime's ``openDisplayTarget``, as Phoebus opens a display: the opened screen gets
+    ``macros`` with the action's list resolved by :func:`child_macros` over them, so a macro
+    the caller was opened with reaches every screen opened from it. The built-ins ``DID``
+    and ``DNAME`` are not handed on (the opened screen has its own); a reference to one in
+    the list stays for the opened screen to read. The file is substituted with what is
+    handed on, the caller's built-ins included.
+    """
+    effective = {name: value for name, value in macros.items() if name not in BUILT_IN_MACROS}
+    listed = action.get("macros")
+    handed = child_macros(effective, listed if isinstance(listed, dict) else None)
+    file = action.get("file")
+    return substitute(file if isinstance(file, str) else "", {**macros, **handed}), handed
 
 
 # A control character, space, DEL or backslash: the URL parser drops tabs and newlines and
@@ -453,18 +543,23 @@ def _dot_segment(segment: str) -> str | None:
 # VALUE_START and VALUE_END).
 _VALUE_START = ""
 _VALUE_END = ""
+_VALUE_MARKS = re.compile(f"[{_VALUE_START}{_VALUE_END}]")
 _UNSAFE_VALUE = re.compile(r"[\x00-\x20\x7f\\]|%2f|%5c", re.IGNORECASE)
 
 
 def _substitute_marked(template: str, macros: Macros) -> str:
-    """:func:`substitute`, each substituted value between ``_VALUE_START`` and ``_VALUE_END``; a default is not marked."""
+    """:func:`substitute_once`, each substituted value between ``_VALUE_START`` and ``_VALUE_END``; a default is not marked.
+
+    Run on its own result, it reads a name built of a value as :func:`substitute_once` does
+    and marks that name's value too.
+    """
     lookup = _lookup_in(macros)
 
     def marked(name: str) -> str | None:
         value = lookup(name)
         return None if value is None else f"{_VALUE_START}{value}{_VALUE_END}"
 
-    return _scan(template, marked)
+    return _scan(template, marked, marked_names=True)
 
 
 # A whole reference to a name, without a default (the runtime's `withoutReferences`).
@@ -474,7 +569,7 @@ _NAMING_CHAR = re.compile(r"[$(){}]")
 
 
 def _substituted_values(template: str, macros: Macros) -> list[str]:
-    """The values :func:`substitute` puts into ``template``, in order (the runtime's ``substitutedValues``)."""
+    """The values :func:`substitute_once` puts into ``template``, in order (the runtime's ``substitutedValues``)."""
     lookup = _lookup_in(macros)
     values: list[str] = []
 
@@ -511,7 +606,7 @@ def _plain_macro_values(marked: str) -> bool:
             if depth < 0:
                 return False
             if depth == 0:
-                value = re.sub("[]", "", marked[value_start + 1 : i])
+                value = _VALUE_MARKS.sub("", marked[value_start + 1 : i])
                 if _UNSAFE_VALUE.search(value):
                     return False
                 if value == "" and marked[i + 1 : i + 2] == "/":
@@ -533,7 +628,8 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
 
     The runtime's ``embedFile``. The node's ``file`` is substituted with the macros the node
     hands its screen (:func:`child_macros` of the declaring instance's macros and the node's
-    list), twice so a macro whose value names another resolves too. A file the node writes
+    list), in two passes of :func:`substitute_once` (no re-scan, no escapes), so a macro
+    whose value names another resolves too. A file the node writes
     with a macro must come out a plain path (:func:`is_plain_screen_path`), so no macro value
     makes it a URL or another host, and its macro values must be plain
     (:func:`_plain_macro_values`), so none climbs out of the screens. A value may name other
@@ -549,8 +645,8 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     template = authored if isinstance(authored, str) and substitute(authored, macros) == file else file
     node_macros = props.get("macros")
     handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
-    once = substitute(template, handed)
-    ref = substitute(once, handed)
+    once = substitute_once(template, handed)
+    ref = substitute_once(once, handed)
     if ref == "":
         return None
     if has_macro(template):
@@ -570,7 +666,12 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
             return None
         if any(isinstance(v, str) and (_VALUE_START in v or _VALUE_END in v) for v in handed.values()):
             return None
-        if not _plain_macro_values(_substitute_marked(_substitute_marked(template, handed), handed)):
+        # Both passes again with every value marked: they must give the same file (a value
+        # that changes how the second pass reads it, by a `$` or a backslash at its edge,
+        # does not), and every value in it must be plain, a value read under a name built of
+        # another (`$(P$(I))`) included.
+        marked = _substitute_marked(_substitute_marked(template, handed), handed)
+        if _VALUE_MARKS.sub("", marked) != ref or not _plain_macro_values(marked):
             return None
     return ref
 

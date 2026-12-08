@@ -82,6 +82,75 @@ def test_a_default_gives_a_pv_name_in_the_walk(tmp_path):
     assert [n["unresolvedMacro"] for n in nodes if n["nodeId"] in ("a", "b")] == [False, False]
 
 
+# --- re-scan, nested names, escapes (the runtime's macros.test.ts) ---------------------
+
+
+def test_text_is_scanned_again_from_the_start_after_each_replacement():
+    macros = {"A": "a", "B": "$(A)b", "C": "${B}c", "V": "$(W)", "W": "w"}
+    assert substitute("$(C)", macros) == "abc"
+    assert substitute("$(B)-$(A)", macros) == "ab-a"
+    assert substitute("$(V)", macros) == "w"
+    assert substitute("${A}", {"A": "${B}", "B": "now"}) == "now"
+
+
+def test_a_name_built_of_references_resolves():
+    assert substitute("$(P$(I))", {"I": "1", "P1": "one"}) == "one"
+    assert substitute("${P${I}}", {"I": "2", "P2": "two"}) == "two"
+    assert substitute("X:$(P$(I)):Y", {"I": "1", "P1": "one"}) == "X:one:Y"
+    # A part that has no value yet stays, the rest resolved.
+    assert substitute("$(P$(I))", {"I": "3"}) == "$(P3)"
+    assert substitute("$(P$(I))", {}) == "$(P$(I))"
+    # A value that is a piece of a reference completes it, as in Phoebus.
+    assert substitute("${A}B)", {"A": "$(", "B": "b"}) == "b"
+
+
+def test_an_escape_in_a_value_stays_text_after_the_rescan():
+    assert substitute("$(A)", {"A": "\\$(B)", "B": "b"}) == "$(B)"
+
+
+def test_a_reference_that_never_resolves_is_given_back_as_written_after_100_replacements():
+    assert substitute("$(A)", {"A": "$(A)x"}) == "$(A)"
+    assert substitute("<$(A)> $(B)", {"A": "$(B)", "B": "$(A)"}) == "<$(A)> $(B)"
+
+    def chain(n: int) -> dict:
+        return {f"M{i}": f"$(M{i + 1})" for i in range(n)}
+
+    assert substitute("$(M0)", {**chain(99), "M99": "end"}) == "end"
+    assert substitute("$(M0)", {**chain(100), "M100": "end"}) == "$(M0)"
+
+
+def test_an_escaped_reference_is_text_without_its_backslash():
+    assert substitute("\\$(M)", {"M": "m"}) == "$(M)"
+    assert substitute("\\${M}", {"M": "m"}) == "${M}"
+    assert substitute("$(M) \\$(M)", {"M": "m"}) == "m $(M)"
+    assert substitute("pv:\\$(M)", {"M": "m"}) == "pv:$(M)"
+    assert substitute("cost \\$5", {}) == "cost $5"
+    # One backslash escapes; the escape removes one.
+    assert substitute("\\\\$(M)", {"M": "m"}) == "\\$(M)"
+    # In a default too.
+    assert substitute("$(X=\\$(M))", {"M": "m"}) == "$(M)"
+
+
+def test_a_list_value_is_unescaped_and_a_use_then_expands_it():
+    handed = child_macros({"M": "m"}, {"A": "\\$(M)", "B": "x\\${M}"})
+    assert substitute("${A}|${B}", handed) == "m|xm"
+
+
+def test_a_name_is_ascii_word_characters_as_the_runtimes_regex_reads_it():
+    # JavaScript's `\w` without the `u` flag: no letter beyond ASCII.
+    assert substitute("$(Ä)", {"Ä": "x"}) == "$(Ä)"
+    assert substitute("$(P$(I))", {"I": "é", "Pé": "x"}) == "$(Pé)"
+    # Text outside the BMP is scanned past as the runtime scans its UTF-16 units.
+    assert substitute("\U0001f600$(A)\U0001f600", {"A": "a"}) == "\U0001f600a\U0001f600"
+
+
+def test_an_embed_file_is_expanded_once_with_no_escapes():
+    assert screens.substitute_once("$(A)", {"A": "$(B)", "B": "b"}) == "$(B)"
+    assert screens.substitute_once("\\$(A)", {"A": "a"}) == "\\a"
+    assert screens.substitute_once("$(P$(I))", {"I": "1", "P1": "one"}) == "$(P1)"
+    assert screens.substitute_once("${X=$(A)}", {"A": "a"}) == "a"
+
+
 def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising():
     deep = "$(" * 1200
     assert substitute(deep, {}) == deep
@@ -89,16 +158,24 @@ def test_a_brace_nested_past_the_interpreters_depth_is_scanned_without_raising()
     assert macro_names(deep) == set()
     closed = "$(" * 1200 + "-" + ")" * 1200
     assert substitute(closed, {}) == closed
-    assert substitute("${A=" * 1200 + "x" + "}" * 1200 + ":${B}", {"B": "b"}).endswith(":b")
+    defaults = "${A=" * 1200 + "x" + "}" * 1200 + ":${B}"
+    assert screens.substitute_once(defaults, {"B": "b"}).endswith(":b")
+    # Re-scanned, each default is one replacement: past 100 the text is given back as written.
+    assert substitute(defaults, {"B": "b"}) == defaults
 
 
 def test_a_default_nests_32_deep_and_a_deeper_one_is_taken_as_written():
     def nested(levels: int) -> str:
         return "${A=" * levels + "${B}" + "}" * levels
 
-    assert substitute(nested(32), {"B": "b"}) == "b"
-    assert substitute(nested(33), {"B": "b"}) == "${B}"
+    # One pass (an embed's file) reads a default by recursion, bounded here.
+    assert screens.substitute_once(nested(32), {"B": "b"}) == "b"
+    assert screens.substitute_once(nested(33), {"B": "b"}) == "${B}"
     assert has_macro(nested(1200))
+    # The re-scan reads a default without recursion; only the replacement limit bounds it.
+    assert substitute(nested(33), {"B": "b"}) == "b"
+    assert substitute(nested(99), {"B": "b"}) == "b"
+    assert substitute(nested(100), {"B": "b"}) == nested(100)
 
 
 def test_a_brace_that_never_closes_is_no_reference():
@@ -381,6 +458,10 @@ EMBED_FILE_PARITY += [
     _twice("${F=%2e%2E}/panel.screen.json", {}, None),
     _twice("${F=x/./y}/panel.screen.json", {}, None),
     _twice("../../${N}/./panel.screen.json", {"N": "a/b"}, "../../a/b/./panel.screen.json"),
+    # A file has no escapes: the backslash stays and refuses it.
+    _twice("\\$(A)/panel.screen.json", {"A": "x"}, None),
+    _twice("\\${A}/panel.screen.json", {"A": ".."}, None),
+    _twice("${A}$(B)/panel.screen.json", {"A": "x\\", "B": ".."}, None),
 ]
 
 
@@ -388,6 +469,109 @@ EMBED_FILE_PARITY += [
 def test_the_file_of_an_embed_is_the_runtimes(written, props, macros, file):
     node = {"id": "e", "type": "embedded-display", "props": {"file": written}}
     assert screens._embed_file(node, props, macros) == file
+
+
+# collectPVs.test.ts, "a file under re-scan, nested names and escapes": text is scanned again
+# after each replacement, a file is not. Whatever the macros give the base `file`, the embed
+# expands the template itself, in two passes of one replacement each, and checks every value.
+def _under_rescan(template: str, macros: dict, listed: dict | None = None) -> str | None:
+    props = {"file": template} if listed is None else {"file": template, "macros": listed}
+    node = {"id": "e", "type": "embedded-display", "props": props}
+    return screens._embed_file(node, screens._substitute_props(props, macros), macros)
+
+
+@pytest.mark.parametrize(
+    "template, macros",
+    [
+        pytest.param("${A}${B}/panel.screen.json", {"A": "$(", "B": "B)"}, id="a reference from two values"),
+        pytest.param("${A}${B}/x.json", {"A": "${", "B": "C}", "C": ".."}, id="a reference from two values, braces"),
+        pytest.param("${A}${B}/x.json", {"A": "$", "B": "{C}", "C": ".."}, id="a value that becomes a reference"),
+        pytest.param("${A}/x.json", {"A": "$(B)", "B": "$(C)", "C": "y"}, id="a value naming a value naming a value"),
+        pytest.param("${A}C)/x.json", {"A": "$(", "C": ".."}, id="a reference a re-scan completes"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": ".."}, id="a nested name whose value climbs"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "%2e%2E"}, id="a nested name whose value is encoded"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "a%2fb"}, id="a nested name with an encoded slash"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "a%5Cb"}, id="a nested name with an encoded backslash"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": ""}, id="a nested name with an empty value"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "//evil.example"}, id="a nested name naming a host"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "https://evil.example"}, id="a nested name naming a scheme"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "a\\b"}, id="a nested name with a backslash"),
+        pytest.param("$(P$(I))/x.json", {"I": "1", "P1": "$(Q)", "Q": ".."}, id="a nested name naming another"),
+        pytest.param("$(P$(I))/x.json", {"I": ")/..", "P": "p"}, id="an index that closes the name"),
+        pytest.param("${A}/x.json", {"A": "\\$(B)", "B": ".."}, id="an escaped reference a value un-escapes"),
+        pytest.param("${A}$(B)/x.json", {"A": "\\", "B": "b"}, id="a backslash a value puts before a reference"),
+        # Beyond the runtime's cases (each checked against its embedFile): an index that opens
+        # a default; the default the template then reads ends inside a marked value.
+        pytest.param("$(P$(I))/x.json", {"I": "=.."}, id="an index that opens a default"),
+        pytest.param("$(P$(I))/x.json", {"I": "=a", "P": ".."}, id="an index that opens a default, name set"),
+        pytest.param("$(P$(I))/x.json", {"I": "=a"}, id="an index whose default ends inside the value"),
+    ],
+)
+def test_a_file_under_rescan_refuses(template, macros):
+    assert _under_rescan(template, macros) is None
+
+
+@pytest.mark.parametrize(
+    "listed, macros",
+    [
+        pytest.param({"F": "\\$(B)"}, {"B": ".."}, id="an escape the list un-escapes"),
+        pytest.param({"A": "$", "F": "${A}{B}"}, {"B": ".."}, id="a reference the list assembles"),
+        pytest.param({"F": "${D}", "D": ".."}, {}, id="a forward reference in the list"),
+        pytest.param({"F": "$(P$(I))", "I": "1"}, {"P1": "%2e%2e"}, id="a nested name in the list"),
+    ],
+)
+def test_a_file_under_rescan_refuses_a_node_macro_list(listed, macros):
+    assert _under_rescan("${F}/x.json", macros, listed) is None
+
+
+def test_a_file_under_rescan_takes_a_nested_name_with_a_plain_value():
+    assert _under_rescan("$(P$(I))/x.json", {"I": "1", "P1": "lib"}) == "lib/x.json"
+    assert _under_rescan("../${P${I}}/x.json", {"I": "2", "P2": "a/b"}) == "../a/b/x.json"
+    assert _under_rescan("$(P$(I))/x.json", {"I": "=a", "P": "b"}) == "b/x.json"
+
+
+# --- the screen an open_display action opens (the runtime's openDisplayTarget) ----------
+
+
+def test_an_opened_display_gets_the_callers_macros_with_the_list_over_them():
+    target = screens.open_display_target(
+        {"file": "a.bob", "macros": {"DEV": "M2", "MOTOR": "${P}:M"}}, {"P": "LI21", "DEV": "M1", "REPOS": "/r"}
+    )
+    assert target == ("a.bob", {"P": "LI21", "DEV": "M2", "REPOS": "/r", "MOTOR": "LI21:M"})
+
+
+def test_an_opened_display_hands_on_the_callers_macros_two_levels_down():
+    _, top = screens.open_display_target({"file": "b.bob", "macros": {"B": "1"}}, {"REPOS": "/r"})
+    _, nxt = screens.open_display_target({"file": "c.bob"}, top)
+    assert nxt == {"REPOS": "/r", "B": "1"}
+
+
+def test_an_opened_display_gets_the_callers_declared_defaults():
+    caller = _screen("s", macros=[{"name": "P", "default": "X"}, {"name": "S", "default": "${P}:1"}])
+    macros, _ = screens.top_screen_macros(caller, {}, "WD1")
+    assert screens.open_display_target({"file": "b.bob"}, macros)[1] == {"P": "X", "S": "X:1"}
+
+
+def test_a_chain_of_opens_keeps_the_union_of_its_names():
+    a = _screen("a", macros=[{"name": "P", "default": "X"}])
+    b = _screen("b", macros=[{"name": "Q", "default": "Y"}])
+    handed: dict = {}
+    names: set[str] = set()
+    for hop in range(6):
+        effective, _ = screens.top_screen_macros(a if hop % 2 == 0 else b, handed, f"WD{hop}")
+        _, handed = screens.open_display_target({"file": "next.bob", "macros": {"N": f"{hop}"}}, effective)
+        names |= set(handed)
+    assert sorted(names) == ["N", "P", "Q"]
+    assert handed == {"P": "X", "Q": "Y", "N": "5"}
+
+
+def test_an_opened_display_never_gets_the_callers_display_id_and_name():
+    action = {"type": "open_display", "file": "${DNAME}.bob", "macros": {"ID": "$(DID)"}}
+    # The file reads the caller's (Phoebus expands it with the source widget's).
+    assert screens.open_display_target(action, {"P": "LI21", "DID": "WD3", "DNAME": "Main"}) == (
+        "Main.bob",
+        {"P": "LI21", "ID": "$(DID)"},
+    )
 
 
 # --- the built-in names ----------------------------------------------------------------
