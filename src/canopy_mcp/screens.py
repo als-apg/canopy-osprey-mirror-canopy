@@ -46,7 +46,8 @@ prop substitution; :func:`child_macros` resolves it when the list is applied: a
 value reads another name of the same list first, then the parent, and a
 reference to the name being defined reads the parent. An embed's ``file`` is
 substituted with the macros the node hands on, and a file written with a macro
-is followed only when the result is a plain path (:func:`is_plain_screen_path`).
+is followed only when the result is a plain path (:func:`is_plain_screen_path`) and
+no macro value in it makes a dot segment or holds a separator or control character.
 The built-in macros ``DID`` and ``DNAME`` are given to every top screen
 (:func:`top_screen_macros`); the walk has no open screen, so ``DID`` is the
 fixed :data:`STATIC_DISPLAY_ID`.
@@ -59,8 +60,10 @@ from __future__ import annotations
 
 import re
 import json
+import unicodedata
 from typing import Any, TypedDict
 from dataclasses import dataclass
+from urllib.parse import unquote
 from collections.abc import Callable, Iterator, Collection
 
 from canopy_mcp.store import DraftStore
@@ -77,7 +80,6 @@ from canopy_mcp.check.refs import (
     exists,
     fold_ref,
     join_ref,
-    normalize,
     screen_key,
     screen_path,
     normalize_path,
@@ -356,29 +358,152 @@ def child_macros(parent: Macros, node_macros: dict[str, Any] | None) -> Macros:
     return {**parent, **own}
 
 
-def is_plain_screen_path(ref: str) -> bool:
-    """Whether ``ref`` is a relative or root-relative path once its dot segments are folded.
+# A control character, space, DEL or backslash: the URL parser drops tabs and newlines and
+# reads `\` as `/`, so these can hide a host.
+_UNSAFE_PATH_CHAR = re.compile(r"[\x00-\x20\x7f\\]")
+# A URL scheme as the WHATWG parser reads one at the start of a ref.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+# The host of the base the runtime resolves a ref against (`https://x.invalid/a/b/`).
+_BASE_HOST = "x.invalid"
 
-    Not plain: a backslash anywhere, a host (two leading slashes), and a scheme, which is a
-    ``:`` in the first segment of the folded path. The fold comes first, so ``./https:/x``
-    and ``a/../https:/x``, which are paths as written, are the URL ``https:/x`` after it.
+
+def _authority_is_base(rest: str) -> bool:
+    """Whether the authority at the start of ``rest`` (leading slashes skipped) is the base's origin.
+
+    The WHATWG parser's special-authority rules: userinfo dropped, the default port
+    (``443``, or none) kept, the host percent-decoded and lowercased. A host it would refuse
+    (empty, a bad port) is not the base's either.
     """
-    path = ref.strip()
-    if "\\" in path or path.startswith("//"):
+    authority = re.split(r"[/?#]", rest.lstrip("/"), maxsplit=1)[0]
+    host = authority.rpartition("@")[2]
+    if host.startswith("["):
         return False
-    body = re.split(r"[?#]", path, maxsplit=1)[0]
-    segments = normalize(body)
-    return not (segments and ":" in segments[0])
+    host, colon, port = host.partition(":")
+    if colon and port and not (port.isascii() and port.isdigit() and int(port) == 443):
+        return False
+    host = unicodedata.normalize("NFKC", unquote(host)).lower()
+    return host == _BASE_HOST
+
+
+def _keeps_base_origin(ref: str, *, with_base: bool = True) -> bool:
+    """Whether ``new URL(ref, "https://x.invalid/a/b/").origin`` is the base's, as the runtime asks.
+
+    ``with_base=False`` asks it of an absolute URL alone (the path of a ``blob:`` URL).
+    """
+    match = _SCHEME.match(ref)
+    if match is None:
+        if not with_base:
+            return False
+        return not ref.startswith("//") or _authority_is_base(ref)
+    scheme = ref[: match.end() - 1].lower()
+    rest = ref[match.end() :]
+    if scheme == "blob":
+        # A blob URL's origin is that of the URL it wraps, when that is http(s).
+        return _keeps_base_origin(rest, with_base=False)
+    if scheme != "https":
+        return False
+    if with_base and not rest.startswith("//"):
+        # The base's own scheme without a host: a path relative to the base.
+        return True
+    return _authority_is_base(rest)
+
+
+def is_plain_screen_path(ref: str) -> bool:
+    """Whether ``ref`` is a relative or root-relative path, as the runtime's ``isPlainScreenPath`` says.
+
+    It holds no control character, space, DEL or backslash, and resolving it against a URL
+    keeps that URL's origin: no scheme, no host. Dot segments (``%2e`` decoded) fold away
+    when the ref is resolved, and a leading ``..`` climbs out of the declaring screen's
+    folder, so the first segment that is not ``..`` must not hold a ``:`` either
+    (``./https:/x``, ``a/../https:/x``, ``../https:/x``).
+    """
+    if _UNSAFE_PATH_CHAR.search(ref) or not _keeps_base_origin(ref):
+        return False
+    folded: list[str] = []
+    for segment in re.split(r"[?#]", ref, maxsplit=1)[0].split("/"):
+        dot = _dot_segment(segment)
+        if segment == "" or dot == ".":
+            continue
+        if dot == ".." and folded and folded[-1] != "..":
+            folded.pop()
+        else:
+            folded.append(dot or segment)
+    return ":" not in next((segment for segment in folded if segment != ".."), "")
+
+
+def _dot_segment(segment: str) -> str | None:
+    """``.`` or ``..`` when ``segment`` is one, ``%2e`` decoded once in either case."""
+    decoded = re.sub("%2e", ".", segment, flags=re.IGNORECASE)
+    return decoded if decoded in (".", "..") else None
+
+
+# Where a macro value starts and ends in `_substitute_marked`'s result (the runtime's
+# VALUE_START and VALUE_END).
+_VALUE_START = ""
+_VALUE_END = ""
+_UNSAFE_VALUE = re.compile(r"[\x00-\x20\x7f\\]|%2f|%5c", re.IGNORECASE)
+
+
+def _substitute_marked(template: str, macros: Macros) -> str:
+    """:func:`substitute`, each substituted value between ``_VALUE_START`` and ``_VALUE_END``; a default is not marked."""
+    lookup = _lookup_in(macros)
+
+    def marked(name: str) -> str | None:
+        value = lookup(name)
+        return None if value is None else f"{_VALUE_START}{value}{_VALUE_END}"
+
+    return _scan(template, marked)
+
+
+def _plain_macro_values(marked: str) -> bool:
+    """Whether the macro values in ``marked`` (a file :func:`_substitute_marked` expanded) are plain.
+
+    No control character, space, DEL, backslash or encoded separator (``%2f``, ``%5c``); no
+    ``.`` or ``..`` segment (``%2e`` decoded once) that a value makes or helps make; and no
+    empty value right before a ``/``. The template's own dot segments stay allowed.
+    """
+    depth = 0
+    segment = ""
+    # Whether a value wrote any part of `segment`.
+    from_value = False
+    value_start = -1
+    for i, c in enumerate(marked):
+        if c == _VALUE_START:
+            if depth == 0:
+                value_start = i
+            depth += 1
+            from_value = True
+        elif c == _VALUE_END:
+            depth -= 1
+            if depth < 0:
+                return False
+            if depth == 0:
+                value = re.sub("[]", "", marked[value_start + 1 : i])
+                if _UNSAFE_VALUE.search(value):
+                    return False
+                if value == "" and marked[i + 1 : i + 2] == "/":
+                    return False
+        elif c == "/":
+            if from_value and _dot_segment(segment) is not None:
+                return False
+            segment = ""
+            from_value = depth > 0
+        else:
+            segment += c
+            if depth > 0:
+                from_value = True
+    return depth == 0 and not (from_value and _dot_segment(segment) is not None)
 
 
 def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> str | None:
     """An embed's file as the renderer resolves it, or ``None`` when it names none or none that may be followed.
 
-    The node's ``file`` is substituted with the macros the node hands its screen
-    (:func:`child_macros` of the declaring instance's macros and the node's list), twice so a
-    macro whose value names another resolves too. A file the node writes with a macro must
-    come out a plain path (:func:`is_plain_screen_path`), so no macro value makes it a URL
-    or another host.
+    The runtime's ``embedFile``. The node's ``file`` is substituted with the macros the node
+    hands its screen (:func:`child_macros` of the declaring instance's macros and the node's
+    list), twice so a macro whose value names another resolves too. A file the node writes
+    with a macro must come out a plain path (:func:`is_plain_screen_path`), so no macro value
+    makes it a URL or another host, and its macro values must be plain
+    (:func:`_plain_macro_values`), so none climbs out of the screens.
     """
     file = props.get("file")
     if not isinstance(file, str):
@@ -390,8 +515,15 @@ def _embed_file(node: dict[str, Any], props: dict[str, Any], macros: Macros) -> 
     node_macros = props.get("macros")
     handed = child_macros(macros, node_macros if isinstance(node_macros, dict) else None)
     ref = substitute(substitute(template, handed), handed)
-    if ref == "" or (has_macro(template) and not is_plain_screen_path(ref)):
+    if ref == "":
         return None
+    if has_macro(template):
+        if not is_plain_screen_path(ref):
+            return None
+        if any(isinstance(v, str) and (_VALUE_START in v or _VALUE_END in v) for v in handed.values()):
+            return None
+        if not _plain_macro_values(_substitute_marked(_substitute_marked(template, handed), handed)):
+            return None
     return ref
 
 

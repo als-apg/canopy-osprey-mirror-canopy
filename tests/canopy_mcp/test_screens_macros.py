@@ -168,8 +168,7 @@ def test_the_file_reads_the_macros_of_the_node_over_the_parents(tmp_path):
 
 
 def test_a_file_written_with_a_macro_is_followed_only_as_a_plain_path(tmp_path):
-    ok = ["./sub/leaf.screen.json", "../screens/leaf.screen.json", "/leaf.screen.json", "sub/../leaf.screen.json"]
-    for root in ok:
+    for root in ("sub/leaf.screen.json", "/leaf.screen.json", "leaf.screen.json"):
         assert _embedding(tmp_path, "${ROOT}", None, ROOT=root) != [], root
     refused = [
         "https://host/leaf.screen.json",
@@ -182,16 +181,21 @@ def test_a_file_written_with_a_macro_is_followed_only_as_a_plain_path(tmp_path):
         "x/../https:/leaf.screen.json",
         "./x/../https:/leaf.screen.json",
         "./file:leaf.screen.json",
+        # a value may hold no dot segment, not even a harmless one
+        "./sub/leaf.screen.json",
+        "../screens/leaf.screen.json",
+        "sub/../leaf.screen.json",
     ]
     for root in refused:
         assert _embedding(tmp_path, "${ROOT}", None, ROOT=root) == [], root
 
 
 def test_a_scheme_behind_a_dot_segment_is_a_url_once_folded(tmp_path):
-    for root in ("./https:", "x/../https:", "./x/../https:"):
+    for root in ("./https:", "x/../https:", "./x/../https:", "../https:"):
         assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT=root) == [], root
+    assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT="sub") == ["SUBLEAF"]
     for root in ("./sub", "../screens/sub", "sub/."):
-        assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT=root) == ["SUBLEAF"], root
+        assert _embedding(tmp_path, "${ROOT}/leaf.screen.json", None, ROOT=root) == [], root
 
 
 def test_a_file_written_without_a_macro_is_not_judged_by_this_rule(tmp_path):
@@ -200,27 +204,123 @@ def test_a_file_written_without_a_macro_is_not_judged_by_this_rule(tmp_path):
     assert _embedding(tmp_path, "./leaf.screen.json") == ["LEAF"]
 
 
-@pytest.mark.parametrize(
-    "ref, plain",
-    [
-        ("leaf.screen.json", True),
-        ("./sub/leaf.screen.json", True),
-        ("../sub/leaf.screen.json", True),
-        ("/sub/leaf.screen.json", True),
-        ("sub/a:b.screen.json", True),
-        ("sub/../leaf.screen.json", True),
-        ("leaf.screen.json?x=a:b", True),
-        ("http://host/leaf", False),
-        ("a:leaf", False),
-        ("//host/leaf", False),
-        ("a\\leaf", False),
-        ("./a:leaf", False),
-        ("x/../a:leaf", False),
-        ("/a:leaf", False),
-    ],
-)
-def test_the_plain_path_rule_reads_the_folded_path(ref, plain):
+# The runtime's isPlainScreenPath, case for case: every case of its collectPVs.test.ts, then
+# cases that pin the URL parser's reading (each checked against the runtime's function).
+PLAIN_PATH_PARITY = [
+    # collectPVs.test.ts
+    ("a/https:/x", True),
+    ("a\\..\\https:/x", False),
+    ("\\\t\\evil.example/x.json", False),
+    ("/\n/evil.example/x.json", False),
+    ("\u0001\\\\evil.example/x.json", False),
+    ("\u0001//evil.example/x.json", False),
+    ("//evil.example/x.json", False),
+    ("\\\\evil.example/x.json", False),
+    ("a\\b.screen.json", False),
+    ("a\u007f/b.screen.json", False),
+    ("a b.screen.json", False),
+    ("JaVaScRiPt:alert(1)", False),
+    # a scheme once the dot segments fold, a leading `..` included
+    ("../https:/x", False),
+    ("../../https:/x", False),
+    ("./a:leaf", False),
+    ("x/../a:leaf", False),
+    ("%2e%2e/a:leaf", False),
+    ("/a:leaf", False),
+    # a scheme as written, even when a later `..` would fold it away
+    ("a:b/../c", False),
+    ("a:leaf", False),
+    ("http://host/leaf", False),
+    ("data:,x", False),
+    # the base's own scheme without a host is a path on the base
+    ("https:/../x", True),
+    ("https:x", False),
+    # a host: only the base's own keeps the origin
+    ("//host/leaf", False),
+    ("///host/leaf", False),
+    ("//x.invalid/leaf", True),
+    ("//X.INVALID:443/leaf", False),
+    ("//u@x.invalid/leaf", True),
+    ("//x.invalid:80/leaf", False),
+    ("//:443/leaf", False),
+    ("https://x.invalid/../leaf", False),
+    ("blob:https://x.invalid/../../leaf", True),
+    ("blob:https://host/leaf", False),
+    ("blob:leaf", False),
+    # paths
+    (" leaf.screen.json", False),
+    ("leaf.screen.json", True),
+    ("./sub/leaf.screen.json", True),
+    ("../sub/leaf.screen.json", True),
+    ("/sub/leaf.screen.json", True),
+    ("sub/a:b.screen.json", True),
+    ("sub/../leaf.screen.json", True),
+    ("leaf.screen.json?x=a:b", True),
+    ("", True),
+]
+
+
+@pytest.mark.parametrize("ref, plain", PLAIN_PATH_PARITY)
+def test_the_plain_path_rule_is_the_runtimes(ref, plain):
     assert is_plain_screen_path(ref) is plain
+
+
+_F = "${F}"
+_ROOT = "${ROOT}/panel.screen.json"
+_SHARED = "../shared/${NAME}.screen.json"
+# The runtime's embedFile, case for case from its collectPVs.test.ts: (the node's file as
+# written, the substituted props, the instance's macros, the file it loads or None).
+EMBED_FILE_PARITY = [
+    ("a.screen.json", {"file": 7}, {}, None),
+    ("$(K).screen.json", {"file": "b.screen.json"}, {"K": "b"}, "b.screen.json"),
+    ("", {"file": ""}, {}, None),
+    *[
+        (_ROOT, {"file": f"{root}/panel.screen.json"}, {"ROOT": root}, None)
+        for root in ("./https:", "x/../https:", "../https:", "./x")
+    ],
+    (_ROOT, {"file": "x/panel.screen.json"}, {"ROOT": "x"}, "x/panel.screen.json"),
+    *[
+        (_F, {"file": value}, {"F": value}, None)
+        for value in (
+            "\\\t\\evil.example/x.json",
+            "/\n/evil.example/x.json",
+            "\u0001\\\\evil.example/x.json",
+            "\u0001//evil.example/x.json",
+            "//evil.example/x.json",
+            "\\\\evil.example/x.json",
+            "a\\b.screen.json",
+            "a\u007f/b.screen.json",
+            "a b.screen.json",
+            "JaVaScRiPt:alert(1)",
+        )
+    ],
+    *[
+        (_ROOT, {"file": f"{root}/panel.screen.json"}, {"ROOT": root}, None)
+        for root in ("../x", "x/../../y", "%2e%2e/x", "%2E%2E/x", ".%2E/x")
+    ],
+    ("../${D}/panel.screen.json", {"file": "../lib/panel.screen.json"}, {"D": "lib"}, "../lib/panel.screen.json"),
+    ("../${D}/panel.screen.json", {"file": "../../panel.screen.json"}, {"D": ".."}, None),
+    ("../lib/panel.screen.json", {"file": "../lib/panel.screen.json"}, {}, "../lib/panel.screen.json"),
+    *[
+        (_SHARED, {"file": f"../shared/{name}.screen.json"}, {"NAME": name}, None)
+        for name in ("x/../../y", "..%2F..", "%2E%2e/secret", "a%5Cb", "./x")
+    ],
+    (_SHARED, {"file": "../shared/magnet.screen.json"}, {"NAME": "magnet"}, "../shared/magnet.screen.json"),
+    (_SHARED, {"file": "../shared/sub/magnet.screen.json"}, {"NAME": "sub/magnet"}, "../shared/sub/magnet.screen.json"),
+    ("${DIR}/panel.screen.json", {"file": "/panel.screen.json"}, {"DIR": ""}, None),
+    ("lib/${NAME}", {"file": "lib/"}, {"NAME": ""}, "lib/"),
+    ("a/%2${X}%2e/panel.screen.json", {"file": "a/%2e%2e/panel.screen.json"}, {"X": "e"}, None),
+    ("a/.${X}/panel.screen.json", {"file": "a/../panel.screen.json"}, {"X": "."}, None),
+    ("${A}/panel.screen.json", {"file": "${B}/panel.screen.json"}, {"A": "${B}", "B": ".."}, None),
+    # a value that holds the marks the check reads
+    (_F, {"file": "a\ue000b"}, {"F": "a\ue000b"}, None),
+]
+
+
+@pytest.mark.parametrize("written, props, macros, file", EMBED_FILE_PARITY)
+def test_the_file_of_an_embed_is_the_runtimes(written, props, macros, file):
+    node = {"id": "e", "type": "embedded-display", "props": {"file": written}}
+    assert screens._embed_file(node, props, macros) == file
 
 
 # --- the built-in names ----------------------------------------------------------------
