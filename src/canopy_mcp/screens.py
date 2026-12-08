@@ -112,8 +112,8 @@ __all__ = [
 
 MAX_DEPTH = 8
 
-# A reference name: ASCII word characters, as JavaScript's `\w`.
-_NAME_RE = re.compile(r"[A-Za-z0-9_]+")
+# The characters of a reference name: ASCII word characters, as JavaScript's `\w`.
+_NAME_RUN = re.compile(r"[A-Za-z0-9_]*")
 _CLOSER = {"(": ")", "{": "}"}
 # Upper bound on default-substitution passes, as the runtime's resolveScreenMacros.
 _MAX_DEFAULT_PASSES = 5
@@ -164,30 +164,85 @@ class ExpandedNode(TypedDict):
 _Lookup = Callable[[str], "str | None"]
 
 
-def _closing_brace(text: str, start: int) -> int:
-    """The index of the brace that closes the one opened at ``start``; -1 when it does not close.
+def _brace_finder(text: str) -> Callable[[int], int]:
+    """A finder for ``text``: the index of the brace that closes the one opened at ``open_``; -1 when it does not close.
 
-    Nested braces of either kind are skipped and a backslash escapes the next character,
-    as Phoebus' ``findClosingBrace`` does. A stack of the closers still owed, so no nesting
-    depth exhausts the interpreter's.
+    The runtime's ``braceFinder``. Nested braces of either kind are skipped and a backslash
+    skips the character after it, as Phoebus' ``findClosingBrace`` does. Each opener's answer
+    is kept and a nested opener is entered once, on an explicit stack, so the finder reads
+    ``text`` a bounded number of times however many openers it is asked about, and no
+    nesting depth exhausts the interpreter's.
     """
-    closer = _CLOSER.get(text[start])
-    if closer is None:
-        return -1
-    owed = [closer]
-    i = start + 1
-    while i < len(text):
-        c = text[i]
-        if c == "\\":
-            i += 1
-        elif c == owed[-1]:
-            owed.pop()
-            if not owed:
-                return i
-        elif c in _CLOSER:
-            owed.append(_CLOSER[c])
-        i += 1
-    return -1
+    known: dict[int, int] = {}
+    size = len(text)
+
+    def find(open_: int) -> int:
+        answer = known.get(open_)
+        if answer is not None:
+            return answer
+        if not 0 <= open_ < size or text[open_] not in _CLOSER:
+            return -1
+        # The openers being read, innermost last, and where the innermost reads on.
+        frames = [open_]
+        i = open_ + 1
+        while True:
+            frame = frames[-1]
+            closer = _CLOSER[text[frame]]
+            found = -1
+            entered = False
+            while i < size:
+                c = text[i]
+                if c == "\\":
+                    i += 1
+                elif c == closer:
+                    found = i
+                    break
+                elif c == "(" or c == "{":
+                    inner = known.get(i)
+                    if inner is None:
+                        frames.append(i)
+                        i += 1
+                        entered = True
+                        break
+                    if inner < 0:
+                        break
+                    i = inner
+                i += 1
+            if entered:
+                continue
+            frames.pop()
+            known[frame] = found
+            if found < 0:
+                # An opener that does not close leaves every one around it open too.
+                for outer in frames:
+                    known[outer] = -1
+                return -1
+            if not frames:
+                return found
+            i = found + 1
+
+    return find
+
+
+def _reference_name(text: str, start: int, end: int, *, marked: bool = False) -> tuple[str, int] | None:
+    """The name of the reference whose body is ``text[start:end]``, and the index of its ``=`` (-1 when none).
+
+    ``None`` when the body names nothing: the name is the body up to its first ``=`` past the
+    start, else the whole body, and must be ``\\w+``; with ``marked``, the value marks in it are
+    removed first. Only the name is read, not the rest of the body, so a pass over nested
+    references reads each once.
+    """
+    run = (_MARKED_NAME_RUN if marked else _NAME_RUN).match(text, start, end)
+    stop = run.end() if run else start
+    if stop == end:
+        written, eq = text[start:end], -1
+    elif text[stop] == "=" and stop > start:
+        written, eq = text[start:stop], stop
+    else:
+        # A character that is in no name comes before the `=`, if there is one.
+        return None
+    name = _VALUE_MARKS.sub("", written) if marked else written
+    return (name, eq) if name else None
 
 
 def _lookup_in(macros: Macros) -> _Lookup:
@@ -217,30 +272,28 @@ def _scan(
     """
     if "$" not in template or depth > _MAX_DEFAULT_NESTING:
         return template
+    closing_brace = _brace_finder(template)
     out: list[str] = []
     done = 0
     i = template.find("$")
     while 0 <= i < len(template) - 1:
-        end = _closing_brace(template, i + 1)
+        end = closing_brace(i + 1)
         if end < 0:
             i = template.find("$", i + 1)
             continue
-        body = template[i + 2 : end]
-        eq = body.find("=")
-        name = body[:eq] if eq > 0 else body
-        if marked_names:
-            name = _VALUE_MARKS.sub("", name)
-        if not _NAME_RE.fullmatch(name):
+        reference = _reference_name(template, i + 2, end, marked=marked_names)
+        if reference is None:
             # Not a reference; one may still sit inside it.
             i = template.find("$", i + 2)
             continue
+        name, eq = reference
         if names is not None:
             names.add(name)
         value = lookup(name)
-        if value is not None or eq > 0:
+        if value is not None or eq >= 0:
             out.append(template[done:i])
             if value is None:
-                value = _scan(body[eq + 1 :], lookup, names, depth + 1, marked_names=marked_names)
+                value = _scan(template[eq + 1 : end], lookup, names, depth + 1, marked_names=marked_names)
             out.append(value)
             done = end + 1
         i = template.find("$", end + 1)
@@ -260,29 +313,29 @@ def _expand(template: str, lookup: _Lookup) -> str:
     if "$" not in template:
         return template
     text = template
+    # The text changes with each replacement; its closers are found anew.
+    closing_brace = _brace_finder(text)
     replaced = 0
     i = text.find("$")
     while 0 <= i < len(text) - 1:
         if i > 0 and text[i - 1] == "\\":
             i = text.find("$", i + 1)
             continue
-        end = _closing_brace(text, i + 1)
+        end = closing_brace(i + 1)
         if end < 0:
             i = text.find("$", i + 1)
             continue
-        body = text[i + 2 : end]
-        eq = body.find("=")
-        name = body[:eq] if eq > 0 else body
-        is_name = _NAME_RE.fullmatch(name) is not None
-        value = lookup(name) if is_name else None
-        if value is None and not (eq > 0 and is_name):
+        reference = _reference_name(text, i + 2, end)
+        value = lookup(reference[0]) if reference is not None else None
+        if reference is None or (value is None and reference[1] < 0):
             # Not a reference, or one with no value: scan on inside it.
             i = text.find("$", i + 2)
             continue
         replaced += 1
         if replaced > _MAX_REPLACEMENTS:
             return template
-        text = text[:i] + (value if value is not None else body[eq + 1 :]) + text[end + 1 :]
+        text = text[:i] + (value if value is not None else text[reference[1] + 1 : end]) + text[end + 1 :]
+        closing_brace = _brace_finder(text)
         i = text.find("$")
     return text.replace("\\$", "$")
 
@@ -544,6 +597,8 @@ def _dot_segment(segment: str) -> str | None:
 _VALUE_START = ""
 _VALUE_END = ""
 _VALUE_MARKS = re.compile(f"[{_VALUE_START}{_VALUE_END}]")
+# The characters of a name the marked pass reads: a name's, or a value mark.
+_MARKED_NAME_RUN = re.compile(f"[A-Za-z0-9_{_VALUE_START}{_VALUE_END}]*")
 _UNSAFE_VALUE = re.compile(r"[\x00-\x20\x7f\\]|%2f|%5c", re.IGNORECASE)
 
 
