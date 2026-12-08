@@ -9,9 +9,10 @@ computed over it, a deployment's build can recompute it, and comparing digests
 tells a stale report. It is two functions:
 
 - :func:`scan` reads the filesystem and says what is there, nothing more: one
-  entry ``{path, kind, mode, sha256}`` per directory entry, with ``kind`` one of
-  ``file``, ``dir``, ``symlink`` or ``other`` (from ``lstat``, so a symlink is
-  never followed) and ``sha256`` on regular files only.
+  entry ``{path, kind, mode, sha256, size}`` per directory entry, with ``kind``
+  one of ``file``, ``dir``, ``symlink`` or ``other`` (from ``lstat``, so a
+  symlink is never followed) and ``sha256`` and ``size`` (in bytes) on regular
+  files only.
 - :func:`judge` is pure. From entries alone it gives the list, its digest and
   the refusals. It never asks the filesystem, so its answer is the same on a
   host that cannot hold two names differing only in case; the shared vectors
@@ -23,6 +24,16 @@ escaped, encoded as UTF-8. The digest is ``sha256:`` and the hex sha256 of those
 bytes. A file is listed when it is a regular file under ``screens/`` named
 ``*.screen.json`` (as spelled) or carrying an image suffix (in any case), and no
 segment of its path is refused.
+
+**The channel index.** A regular file named exactly ``channel-index.json``
+directly in a first-level folder of ``screens/`` (``screens/<folder>/channel-index.json``)
+is the folder's channel index (:func:`canopy_mcp.store.is_channel_index`), which
+the server serves to the viewer as it is. It is not on the list, so it does not
+move the digest, and the listing does not look into it. Besides the rules every path
+is under (a symlink of that name is a ``symlink`` refusal), it is refused as
+``too_large`` when its ``size`` is over what the server serves
+(``MAX_CHANNEL_INDEX_BYTES``). The same name at any other place, or spelled
+otherwise, is a ``suffix`` refusal.
 
 **Refusals.** Every other entry is refused by path and code, and the text of a
 refusal says what to do with it:
@@ -43,7 +54,9 @@ refusal says what to do with it:
 - ``ignored_name``: a name a build or a version-control tree commonly leaves
   out, or one the deployment names (:func:`is_ignored_name`), so a copy of the
   library would not hold it.
-- ``suffix``: a regular file that is neither a screen nor an image.
+- ``suffix``: a regular file that is neither a screen nor an image, nor a
+  folder's channel index.
+- ``too_large``: a channel index larger than the server serves.
 - ``case_collision``: entries, or directory names under one parent, that are
   equal under ``str.casefold()``.
 
@@ -55,9 +68,9 @@ skipped, neither listed nor refused, since version control and builds drop it.
 A deployment adds names of its own through ``ignored_names`` (``CANOPY_LIBRARY_IGNORED_NAMES``,
 read by :func:`ignored_names_from_env` where no settings object is at hand); empty by default.
 
-Stdlib only, besides ``canopy_mcp.store`` for the suffix sets, ``canopy_mcp.text``
-for the name rule and the case collisions, and ``canopy_mcp.navigation`` for the
-name of the navigation file.
+Stdlib only, besides ``canopy_mcp.store`` for the suffix sets and the channel
+index, ``canopy_mcp.text`` for the name rule and the case collisions, and
+``canopy_mcp.navigation`` for the name of the navigation file.
 """
 
 from __future__ import annotations
@@ -76,10 +89,14 @@ from canopy_mcp.store import (
     IMAGE_SUFFIXES,
     RESERVED_ENDINGS,
     RESERVED_SEGMENTS,
+    CHANNEL_INDEX_FILE,
+    MAX_CHANNEL_INDEX_BYTES,
+    is_channel_index,
 )
 from canopy_mcp.navigation import NAVIGATION_FILE
 
 __all__ = [
+    "CHANNEL_INDEX_NAME",
     "NAVIGATION_NAME",
     "REPORT_NAMES",
     "SCREENS_DIRNAME",
@@ -103,6 +120,9 @@ REPORT_NAMES = ("LIBRARY-REPORT.json", "LIBRARY-REPORT.md")
 NAVIGATION_NAME = NAVIGATION_FILE
 #: Every file a library root may hold beside ``screens/``, each as a regular file.
 _ROOT_FILE_NAMES = (*REPORT_NAMES, NAVIGATION_NAME)
+#: The file a first-level folder of ``screens/`` may hold beside its screens: the
+#: folder's channel index, which the server serves as it is. Optional.
+CHANNEL_INDEX_NAME = CHANNEL_INDEX_FILE
 #: The one name that is skipped: neither listed nor refused.
 SKIPPED_NAME = ".DS_Store"
 #: The variable that names a deployment's own ignored names (whitespace-separated).
@@ -116,7 +136,8 @@ _REASONS = {
     "leftover_tmp": "a leftover of an interrupted write; delete it",
     "dotfile": "a dotfile; delete it",
     "ignored_name": "a name a copy of the library leaves out; delete or rename it",
-    "suffix": "neither a *.screen.json file nor an image; delete it",
+    "suffix": "neither a *.screen.json file, an image nor a folder's channel-index.json; delete it",
+    "too_large": f"a channel index over the {MAX_CHANNEL_INDEX_BYTES}-byte limit the server serves; delete it",
     "case_collision": "differs from another entry only in case; delete or rename one of them",
 }
 
@@ -128,6 +149,7 @@ class Entry(TypedDict):
     kind: str
     mode: int
     sha256: NotRequired[str]
+    size: NotRequired[int]
 
 
 class Refusal(TypedDict):
@@ -216,8 +238,8 @@ def scan(root: Path | str) -> list[Entry]:
     The root's own entries are all reported; of its directories only
     ``screens/`` is descended into, so a stray directory beside it is one entry
     however much it holds. Symlinks are reported, never followed. ``mode`` is the
-    permission bits. Raises :class:`OSError` when ``root`` or a file under it
-    cannot be read.
+    permission bits; ``size`` the byte count of the bytes ``sha256`` is taken of.
+    Raises :class:`OSError` when ``root`` or a file under it cannot be read.
     """
     entries: list[Entry] = []
 
@@ -232,7 +254,9 @@ def scan(root: Path | str) -> list[Entry]:
                 "mode": stat.S_IMODE(status.st_mode),
             }
             if entry["kind"] == "file":
-                entry["sha256"] = hashlib.sha256(Path(item.path).read_bytes()).hexdigest()
+                data = Path(item.path).read_bytes()
+                entry["sha256"] = hashlib.sha256(data).hexdigest()
+                entry["size"] = len(data)
             entries.append(entry)
             if entry["kind"] == "dir" and (prefix or item.name == SCREENS_DIRNAME):
                 visit(Path(item.path), f"{entry['path']}/")
@@ -267,6 +291,8 @@ def judge(entries: Iterable[Entry], *, ignored_names: Iterable[str] = ()) -> Jud
     """The list, the digest and the refusals for a root holding ``entries`` (see the module text).
 
     ``ignored_names`` are the deployment's own ignored names (:func:`is_ignored_name`).
+    An entry's ``size`` is read only on a channel index; one without a size is
+    within the limit.
     """
     ignored = frozenset(name.casefold() for name in ignored_names)
     files: dict[str, str] = {}
@@ -306,8 +332,10 @@ def judge(entries: Iterable[Entry], *, ignored_names: Iterable[str] = ()) -> Jud
         elif kind == "file":
             if _is_listed_name(parts[-1]):
                 files[path] = entry.get("sha256", "")
-            else:
+            elif not is_channel_index(parts):
                 refused.add((path, "suffix"))
+            elif entry.get("size", 0) > MAX_CHANNEL_INDEX_BYTES:
+                refused.add((path, "too_large"))
         elif kind != "dir":
             refused.add((path, "not_regular"))
     collisions = casefold_collisions(below, directories=below_dirs)
