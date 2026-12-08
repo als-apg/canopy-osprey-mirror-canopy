@@ -41,11 +41,11 @@ from canopy_mcp.http import (
 from canopy_mcp.store import (
     DRAFTS,
     LIBRARY,
-    ID_PATTERN,
     SCREEN_SUFFIX,
     ReadOnlyStore,
     lock_root,
     make_dirs,
+    id_pattern,
     remove_file,
     write_atomic,
 )
@@ -232,8 +232,13 @@ def _screen_member(member: Mapping[str, Any], where: str, source: str, listed: f
     category, screen_id = ref.split("/", 1)
     if category not in (LIBRARY, DRAFTS):
         raise InvalidCollection(f"{where}.screen category must be {LIBRARY!r} or {DRAFTS!r}")
-    if not ID_PATTERN.fullmatch(screen_id):
-        raise InvalidCollection(f"{where}.screen id must match [A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+    if not id_pattern(category).fullmatch(screen_id):
+        shape = (
+            "path segments of letters, digits, spaces, '.', '_' and '-', none starting with '.'"
+            if category == LIBRARY
+            else "[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*"
+        )
+        raise InvalidCollection(f"{where}.screen id must match {shape}")
     if category == DRAFTS and source == FACILITY:
         raise InvalidCollection(f"{where}.screen: a facility collection names library/* screens only")
     if category == LIBRARY and listed is not None and screen_id not in listed:

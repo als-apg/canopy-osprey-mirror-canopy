@@ -3,7 +3,7 @@
     "The canopy_mcp.report document over the trees under tests/canopy_mcp/fixtures/report-tree/, keyed by generator.schema.",
     "A change to any row output must bump the schema, or the golden test fails. generator.canopy_version is left out: it is not compared.",
     "library: served as a library; nothing is refused. md holds the lines of LIBRARY-REPORT.md.",
-    "library holds the file top/Embedded/_X.part.screen.json and a ref embedded/_X.part.screen.json: the ref is unresolved on every platform, so the write binding PART:X is in no row.",
+    "library holds the file top/Embedded/_X.part.screen.json and a ref embedded/_X.part.screen.json: the ref is unresolved on every platform, so the write binding PART:X is a row of the file's own screen and of none that embeds it.",
     "refused: the lines --check refuses the tree with. invalid-text: the refusal every mode gives.",
     "ASCII-only, no trailing whitespace, one final newline."
   ],
@@ -53,8 +53,11 @@
         "manifest": [
           "array",
           "broken",
+          "odd/v1.2",
+          "top/Embedded/_X.part",
           "top/Main",
-          "top/other"
+          "top/other",
+          "top/parts/part.v2"
         ],
         "templates": [
           {
@@ -78,7 +81,7 @@
           {
             "path": "screens/odd/v1.2.screen.json",
             "screen": "odd/v1.2",
-            "role": "unlisted",
+            "role": "manifest",
             "sha256": "d3cbfaf50588270bc3ba113b0d8148a3b497254527ac98e295d76d5900e38686",
             "declaredMacros": [],
             "referencedMacros": [
@@ -88,7 +91,7 @@
           {
             "path": "screens/top/Embedded/_X.part.screen.json",
             "screen": "top/Embedded/_X.part",
-            "role": "unlisted",
+            "role": "manifest",
             "sha256": "24d81b88c6e89ea6451c9dd744a4435b4084c9bcfc81604c9f8134d50c9e986d",
             "declaredMacros": [],
             "referencedMacros": []
@@ -124,7 +127,7 @@
           {
             "path": "screens/top/parts/part.v2.screen.json",
             "screen": "top/parts/part.v2",
-            "role": "embedded",
+            "role": "manifest",
             "sha256": "dece13cf357e388c7ef8365d9a01b99aa0357adb80372e0b13c5eed6a8c8756e",
             "declaredMacros": [
               {
@@ -147,6 +150,49 @@
             "id": "broken",
             "path": "screens/broken.screen.json",
             "error": "not valid JSON"
+          },
+          {
+            "id": "odd/v1.2",
+            "path": "screens/odd/v1.2.screen.json",
+            "instances": [
+              {
+                "instance": "",
+                "screen": "odd/v1.2",
+                "hidden": false
+              }
+            ],
+            "urlMacros": [
+              {
+                "name": "ODD",
+                "default": null,
+                "declared": false,
+                "referencedIn": [
+                  "odd/v1.2"
+                ]
+              }
+            ],
+            "unresolvedRefs": [],
+            "unresolvedMacros": [
+              {
+                "screen": "odd/v1.2",
+                "instance": "",
+                "nodeId": "t"
+              }
+            ]
+          },
+          {
+            "id": "top/Embedded/_X.part",
+            "path": "screens/top/Embedded/_X.part.screen.json",
+            "instances": [
+              {
+                "instance": "",
+                "screen": "top/Embedded/_X.part",
+                "hidden": false
+              }
+            ],
+            "urlMacros": [],
+            "unresolvedRefs": [],
+            "unresolvedMacros": []
           },
           {
             "id": "top/Main",
@@ -200,13 +246,6 @@
                 "screen": "top/Main",
                 "instance": "",
                 "nodeId": "run",
-                "file": "parts/part.v2.screen.json"
-              },
-              {
-                "kind": "open_display",
-                "screen": "top/Main",
-                "instance": "",
-                "nodeId": "run",
                 "file": "gone.screen.json"
               },
               {
@@ -245,9 +284,54 @@
             "urlMacros": [],
             "unresolvedRefs": [],
             "unresolvedMacros": []
+          },
+          {
+            "id": "top/parts/part.v2",
+            "path": "screens/top/parts/part.v2.screen.json",
+            "instances": [
+              {
+                "instance": "",
+                "screen": "top/parts/part.v2",
+                "hidden": false
+              }
+            ],
+            "urlMacros": [
+              {
+                "name": "P",
+                "default": "",
+                "declared": true,
+                "referencedIn": [
+                  "top/parts/part.v2"
+                ]
+              }
+            ],
+            "unresolvedRefs": [],
+            "unresolvedMacros": [
+              {
+                "screen": "top/parts/part.v2",
+                "instance": "",
+                "nodeId": "input"
+              },
+              {
+                "screen": "top/parts/part.v2",
+                "instance": "",
+                "nodeId": "zero"
+              }
+            ]
           }
         ],
         "writeBindings": [
+          {
+            "top": "top/Embedded/_X.part",
+            "screen": "top/Embedded/_X.part",
+            "instance": "",
+            "nodeId": "knob",
+            "kind": "pv-slider",
+            "pvAsWritten": "PART:X",
+            "pvResolved": "PART:X",
+            "local": false,
+            "unresolvedMacro": false
+          },
           {
             "top": "top/Main",
             "screen": "top/Main",
@@ -291,6 +375,39 @@
             "pvResolved": "SR01:ZERO",
             "local": false,
             "unresolvedMacro": false
+          },
+          {
+            "top": "top/parts/part.v2",
+            "screen": "top/parts/part.v2",
+            "instance": "",
+            "nodeId": "input",
+            "kind": "pv-text-input",
+            "pvAsWritten": "${P}:IN",
+            "pvResolved": ":IN",
+            "local": false,
+            "unresolvedMacro": true
+          },
+          {
+            "top": "top/parts/part.v2",
+            "screen": "top/parts/part.v2",
+            "instance": "",
+            "nodeId": "zero",
+            "kind": "pv-button",
+            "pvAsWritten": "loc://zero",
+            "pvResolved": "loc://zero",
+            "local": true,
+            "unresolvedMacro": false
+          },
+          {
+            "top": "top/parts/part.v2",
+            "screen": "top/parts/part.v2",
+            "instance": "",
+            "nodeId": "zero",
+            "kind": "write_pv",
+            "pvAsWritten": "${P}:ZERO",
+            "pvResolved": ":ZERO",
+            "local": false,
+            "unresolvedMacro": true
           }
         ],
         "executeActions": [
@@ -351,7 +468,7 @@
             "nodeId": "run",
             "nodeType": "regular-button",
             "file": "parts/part.v2.screen.json",
-            "target": null,
+            "target": "top/parts/part.v2",
             "hidden": false
           },
           {
@@ -436,14 +553,18 @@
         "- schema: `canopy-library-report/1`",
         "- library digest: `sha256:12a82975e0a8a29d80fd14c4fc2b0db1c36edd5bdd9f4a8dfc8501eac182508c` (8 files)",
         "",
-        "## Write bindings (4)",
+        "## Write bindings (8)",
         "",
         "| top screen | screen | instance | node | kind | PV as written | PV resolved | local | unresolved macro |",
         "|---|---|---|---|---|---|---|---|---|",
+        "| top/Embedded/\\_X.part | top/Embedded/\\_X.part | (top) | knob | pv-slider | PART:X | PART:X | no | no |",
         "| top/Main | top/Main | (top) | slider | pv-slider | ${DEV}:SET | SR01:SET | no | no |",
         "| top/Main | top/parts/part.v2 | /0:part | input | pv-text-input | ${P}:IN | SR01:IN | no | no |",
         "| top/Main | top/parts/part.v2 | /0:part | zero | pv-button | loc://zero | loc://zero | yes | no |",
         "| top/Main | top/parts/part.v2 | /0:part | zero | write\\_pv | ${P}:ZERO | SR01:ZERO | no | no |",
+        "| top/parts/part.v2 | top/parts/part.v2 | (top) | input | pv-text-input | ${P}:IN | :IN | no | yes |",
+        "| top/parts/part.v2 | top/parts/part.v2 | (top) | zero | pv-button | loc://zero | loc://zero | yes | no |",
+        "| top/parts/part.v2 | top/parts/part.v2 | (top) | zero | write\\_pv | ${P}:ZERO | :ZERO | no | yes |",
         "",
         "## Execute actions (2)",
         "",
@@ -464,7 +585,7 @@
         "| top screen | screen | instance | node | type | file | target | hidden |",
         "|---|---|---|---|---|---|---|---|",
         "| top/Main | top/Main | (top) | run | regular-button | other.screen.json | top/other | no |",
-        "| top/Main | top/Main | (top) | run | regular-button | parts/part.v2.screen.json |  | no |",
+        "| top/Main | top/Main | (top) | run | regular-button | parts/part.v2.screen.json | top/parts/part.v2 | no |",
         "| top/Main | top/Main | (top) | run | regular-button | gone.screen.json |  | no |",
         "| top/Main | top/other | /h:under | back | related-display-button | Main.screen.json | top/Main | yes |",
         "| top/other | top/other | (top) | back | related-display-button | Main.screen.json | top/Main | no |",
@@ -506,6 +627,56 @@
         "- path: screens/broken.screen.json",
         "- not readable: not valid JSON",
         "",
+        "### odd/v1.2",
+        "",
+        "- path: screens/odd/v1.2.screen.json",
+        "- instances: 1",
+        "",
+        "Instances:",
+        "",
+        "| instance | screen | hidden |",
+        "|---|---|---|",
+        "| (top) | odd/v1.2 | no |",
+        "",
+        "URL-settable macros:",
+        "",
+        "| name | default | declared | referenced in |",
+        "|---|---|---|---|",
+        "| ODD |  | no | odd/v1.2 |",
+        "",
+        "Unresolved refs:",
+        "",
+        "none",
+        "",
+        "Nodes with an unresolved macro:",
+        "",
+        "| screen | instance | node |",
+        "|---|---|---|",
+        "| odd/v1.2 | (top) | t |",
+        "",
+        "### top/Embedded/\\_X.part",
+        "",
+        "- path: screens/top/Embedded/\\_X.part.screen.json",
+        "- instances: 1",
+        "",
+        "Instances:",
+        "",
+        "| instance | screen | hidden |",
+        "|---|---|---|",
+        "| (top) | top/Embedded/\\_X.part | no |",
+        "",
+        "URL-settable macros:",
+        "",
+        "none",
+        "",
+        "Unresolved refs:",
+        "",
+        "none",
+        "",
+        "Nodes with an unresolved macro:",
+        "",
+        "none",
+        "",
         "### top/Main",
         "",
         "- path: screens/top/Main.screen.json",
@@ -531,7 +702,6 @@
         "",
         "| kind | screen | instance | node | file |",
         "|---|---|---|---|---|",
-        "| open\\_display | top/Main | (top) | run | parts/part.v2.screen.json |",
         "| open\\_display | top/Main | (top) | run | gone.screen.json |",
         "| embed | top/Main | (top) | folded | embedded/\\_X.part.screen.json |",
         "| embed | top/Main | (top) | missing | nope.screen.json |",
@@ -565,17 +735,45 @@
         "",
         "none",
         "",
+        "### top/parts/part.v2",
+        "",
+        "- path: screens/top/parts/part.v2.screen.json",
+        "- instances: 1",
+        "",
+        "Instances:",
+        "",
+        "| instance | screen | hidden |",
+        "|---|---|---|",
+        "| (top) | top/parts/part.v2 | no |",
+        "",
+        "URL-settable macros:",
+        "",
+        "| name | default | declared | referenced in |",
+        "|---|---|---|---|",
+        "| P |  | yes | top/parts/part.v2 |",
+        "",
+        "Unresolved refs:",
+        "",
+        "none",
+        "",
+        "Nodes with an unresolved macro:",
+        "",
+        "| screen | instance | node |",
+        "|---|---|---|",
+        "| top/parts/part.v2 | (top) | input |",
+        "| top/parts/part.v2 | (top) | zero |",
+        "",
         "## Templates",
         "",
         "| path | role | declared macros | referenced macros | sha256 |",
         "|---|---|---|---|---|",
         "| screens/array.screen.json | manifest (not readable) |  |  | 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570 |",
         "| screens/broken.screen.json | manifest (not readable) |  |  | 3c48773b404d850071dff4006d4ef0d7302d1343aefc58fbc84d730753de8831 |",
-        "| screens/odd/v1.2.screen.json | unlisted |  | ODD | d3cbfaf50588270bc3ba113b0d8148a3b497254527ac98e295d76d5900e38686 |",
-        "| screens/top/Embedded/\\_X.part.screen.json | unlisted |  |  | 24d81b88c6e89ea6451c9dd744a4435b4084c9bcfc81604c9f8134d50c9e986d |",
+        "| screens/odd/v1.2.screen.json | manifest |  | ODD | d3cbfaf50588270bc3ba113b0d8148a3b497254527ac98e295d76d5900e38686 |",
+        "| screens/top/Embedded/\\_X.part.screen.json | manifest |  |  | 24d81b88c6e89ea6451c9dd744a4435b4084c9bcfc81604c9f8134d50c9e986d |",
         "| screens/top/Main.screen.json | manifest | DEV=SR01, theme=dark | DEV, UNSET | bccc03f8712e7836a2e95b58920f957ff201a4bb3a0f2ecbe73c2b775f67c7f6 |",
         "| screens/top/other.screen.json | manifest |  |  | 0ab962f22c61c684867187af7fa686c268c86085e85bc95240df0c72529847c4 |",
-        "| screens/top/parts/part.v2.screen.json | embedded | P= | P | dece13cf357e388c7ef8365d9a01b99aa0357adb80372e0b13c5eed6a8c8756e |",
+        "| screens/top/parts/part.v2.screen.json | manifest | P= | P | dece13cf357e388c7ef8365d9a01b99aa0357adb80372e0b13c5eed6a8c8756e |",
         "",
         "## Files",
         "",

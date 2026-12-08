@@ -59,7 +59,9 @@ from canopy_mcp.store import (
     ID_PATTERN,
     SCREEN_SUFFIX,
     IMAGE_SUFFIXES,
+    LIBRARY_ID_PATTERN,
     DraftStore,
+    InvalidDraftId,
     contained_file,
     asset_relpath_reason,
 )
@@ -189,10 +191,14 @@ def screen_key(path: str) -> str | None:
     return path[len(ROOT_DIR) : -len(SCREEN_SUFFIX)]
 
 
-def screen_id(path: str) -> str | None:
-    """The draft id a store path names, or ``None`` when it is not ``screens/<draft id>.screen.json``."""
+def screen_id(path: str, *, library: bool = False) -> str | None:
+    """The draft id a store path names, or ``None`` when it is not ``screens/<draft id>.screen.json``.
+
+    ``library`` reads the id as a library spells it (:data:`~canopy_mcp.store.LIBRARY_ID_PATTERN`).
+    """
     draft_id = screen_key(path)
-    return draft_id if draft_id is not None and ID_PATTERN.fullmatch(draft_id) else None
+    pattern = LIBRARY_ID_PATTERN if library else ID_PATTERN
+    return draft_id if draft_id is not None and pattern.fullmatch(draft_id) else None
 
 
 def dir_path(directory: str) -> str:
@@ -289,7 +295,8 @@ class Resolved:
     @property
     def draft_id(self) -> str | None:
         """The draft id a resolved screen ref names."""
-        return screen_id(self.path) if self.ok and self.kind == "screen" else None
+        library = self.served is not None and self.served.startswith(f"{LIBRARY}/")
+        return screen_id(self.path, library=library) if self.ok and self.kind == "screen" else None
 
     @property
     def relpath(self) -> str | None:
@@ -344,10 +351,11 @@ def resolve(
     else:
         return out(reason="above_root")
 
+    pattern = LIBRARY_ID_PATTERN if served_at == LIBRARY else ID_PATTERN
     if kind == "image":
         if asset_relpath_reason(relpath) is not None:
             return out(reason="invalid_ref")
-    elif not relpath.endswith(SCREEN_SUFFIX) or not ID_PATTERN.fullmatch(relpath[: -len(SCREEN_SUFFIX)]):
+    elif not relpath.endswith(SCREEN_SUFFIX) or not pattern.fullmatch(relpath[: -len(SCREEN_SUFFIX)]):
         return out(reason="invalid_id")
     path = ROOT_DIR + relpath
     if (tree is not None or listing is not None) and not exists(tree, path, listing):
@@ -393,14 +401,15 @@ def check_refs(
     """
     if not isinstance(doc, dict):
         return []
-    if draft_id is not None:
-        DraftStore.validate_id(draft_id)  # raises InvalidDraftId
     if isinstance(store, DraftStore):
         served_at = served_at or (LIBRARY if store.category == LIBRARY else PERSONAL)
         tree: Tree = StoreTree(store)
     else:
         tree = store
-    walker = _Walker(tree, screen_path(draft_id), served_at or PERSONAL, listing)
+    served_at = served_at or PERSONAL
+    if draft_id is not None and not (LIBRARY_ID_PATTERN if served_at == LIBRARY else ID_PATTERN).fullmatch(draft_id):
+        raise InvalidDraftId(f"invalid draft id: {draft_id!r}")
+    walker = _Walker(tree, screen_path(draft_id), served_at, listing)
     walker.walk(doc, None, ())
     return walker.findings
 
@@ -458,7 +467,7 @@ class _Walker:
             except (OSError, ValueError):
                 continue  # unreadable embedded screens are reported by check(child_id)
             if isinstance(child, dict):
-                self.walk(child, screen_id(child_path), (*chain, ref))
+                self.walk(child, screen_id(child_path, library=self.served_at == LIBRARY), (*chain, ref))
 
 
 def _unresolved_message(ref: str, reason: Reason, base_dir: str) -> str:

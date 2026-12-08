@@ -183,17 +183,20 @@ def list_write_bindings(
     store: DraftStore | Tree,
     *,
     listing: Collection[str] | None = None,
+    library: bool = False,
 ) -> list[WriteBinding]:
     """Every PV the stored screens can write: :func:`list_screen_write_bindings` of each top-level screen.
 
     The top-level screens are the manifest entries of a :class:`DraftStore`, or
     the paths of a tree that name a draft id (of the ``listing`` when one is
-    given), in id order.
+    given; ``library`` reads the ids as a library spells them), in id order.
     """
     if isinstance(store, DraftStore):
         ids = [entry["id"] for entry in store.manifest()["screens"]]
     else:
-        ids = sorted(filter(None, map(screen_id, store.paths if listing is None else listing)))
+        ids = sorted(
+            filter(None, (screen_id(path, library=library) for path in (store.paths if listing is None else listing)))
+        )
     rows: list[WriteBinding] = []
     for draft_id in ids:
         rows += list_screen_write_bindings(store, draft_id, listing=listing)

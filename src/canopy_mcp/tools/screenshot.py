@@ -42,7 +42,13 @@ from fastmcp.utilities.types import Image
 
 from canopy_mcp.png import png_size, stitch_png
 from canopy_mcp.urls import embed_path
-from canopy_mcp.store import DRAFTS, DraftStore, DraftNotFound, InvalidDraftId
+from canopy_mcp.store import (
+    DRAFTS,
+    DraftStore,
+    DraftNotFound,
+    InvalidDraftId,
+    id_pattern,
+)
 from canopy_mcp.config import get_settings
 from canopy_mcp.server import mcp
 from canopy_mcp.browser import Browser, BrowserNotStarted, get_browser
@@ -112,7 +118,8 @@ def embed_url(
     """
     if theme is not None and theme not in THEMES:
         raise ValueError(f"theme must be one of {', '.join(THEMES)}, not {theme!r}")
-    DraftStore.validate_id(draft_id)
+    if not id_pattern(category).fullmatch(draft_id):
+        raise InvalidDraftId(f"invalid draft id: {draft_id!r}")
     url = base_url.rstrip("/") + embed_path(quote(draft_id, safe="/"), category)
     controls = {"_canopyZoom": "100", "_canopyChrome": "0"}
     if theme is not None:

@@ -29,7 +29,7 @@ ABOUT = [
     "The canopy_mcp.report document over the trees under tests/canopy_mcp/fixtures/report-tree/, keyed by generator.schema.",
     "A change to any row output must bump the schema, or the golden test fails. generator.canopy_version is left out: it is not compared.",
     "library: served as a library; nothing is refused. md holds the lines of LIBRARY-REPORT.md.",
-    "library holds the file top/Embedded/_X.part.screen.json and a ref embedded/_X.part.screen.json: the ref is unresolved on every platform, so the write binding PART:X is in no row.",
+    "library holds the file top/Embedded/_X.part.screen.json and a ref embedded/_X.part.screen.json: the ref is unresolved on every platform, so the write binding PART:X is a row of the file's own screen and of none that embeds it.",
     "refused: the lines --check refuses the tree with. invalid-text: the refusal every mode gives.",
     "ASCII-only, no trailing whitespace, one final newline.",
 ]
@@ -152,7 +152,11 @@ def test_the_files_are_the_judged_listing() -> None:
 
 
 def test_a_case_mismatched_embed_is_unresolved_and_its_write_binding_is_in_no_row() -> None:
-    """File ``top/Embedded/_X.part``, ref ``embedded/_X.part``: this host would open the file; the listing does not."""
+    """File ``top/Embedded/_X.part``, ref ``embedded/_X.part``: this host would open the file; the listing does not.
+
+    The file is a top-level screen of its own (a dot is part of a library id), so its binding is a row of its
+    own top screen, and none of ``top/Main``, whose ref does not reach it.
+    """
     assert (TREES / "library/screens/top/Embedded/_X.part.screen.json").is_file()
     document = GOLDEN[report.SCHEMA]["library"]["report"]
     main = next(screen for screen in document["screens"] if screen["id"] == "top/Main")
@@ -160,10 +164,12 @@ def test_a_case_mismatched_embed_is_unresolved_and_its_write_binding_is_in_no_ro
     assert {"kind": "embed", "screen": "top/Main", "instance": "", "nodeId": "folded"}.items() <= next(
         row for row in main["unresolvedRefs"] if row["nodeId"] == "folded"
     ).items()
-    assert "PART:X" not in json.dumps(document["writeBindings"])
-    assert "PART:X" not in json.dumps(document)
+    assert [row["top"] for row in document["writeBindings"] if row["pvResolved"] == "PART:X"] == [
+        "top/Embedded/_X.part"
+    ]
+    assert {row["instance"] for row in main["instances"]} == {"", "/0:part", "/h:under"}
     template = next(t for t in document["templates"] if t["path"].endswith("_X.part.screen.json"))
-    assert template["role"] == "unlisted"
+    assert template["role"] == "manifest"
 
 
 def test_every_walk_gets_the_judged_listing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,28 +200,42 @@ def test_every_walk_gets_the_judged_listing(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_rows_of_the_clean_tree() -> None:
     document = GOLDEN[report.SCHEMA]["library"]["report"]
-    assert document["manifest"] == ["array", "broken", "top/Main", "top/other"]
+    assert document["manifest"] == [
+        "array",
+        "broken",
+        "odd/v1.2",
+        "top/Embedded/_X.part",
+        "top/Main",
+        "top/other",
+        "top/parts/part.v2",
+    ]
     assert {t["screen"]: t["role"] for t in document["templates"]} == {
         "array": "manifest",
         "broken": "manifest",
-        "odd/v1.2": "unlisted",
-        "top/Embedded/_X.part": "unlisted",
+        "odd/v1.2": "manifest",
+        "top/Embedded/_X.part": "manifest",
         "top/Main": "manifest",
         "top/other": "manifest",
-        "top/parts/part.v2": "embedded",
+        "top/parts/part.v2": "manifest",
     }
     assert [(s["id"], s.get("error")) for s in document["screens"]] == [
         ("array", "not a JSON object"),
         ("broken", "not valid JSON"),
+        ("odd/v1.2", None),
+        ("top/Embedded/_X.part", None),
         ("top/Main", None),
         ("top/other", None),
+        ("top/parts/part.v2", None),
     ]
-    assert all(row["top"] == "top/Main" for row in document["writeBindings"])
-    assert [row["pvResolved"] for row in document["writeBindings"]] == [
-        "SR01:SET",
-        "SR01:IN",
-        "loc://zero",
-        "SR01:ZERO",
+    assert [(row["top"], row["pvResolved"]) for row in document["writeBindings"]] == [
+        ("top/Embedded/_X.part", "PART:X"),
+        ("top/Main", "SR01:SET"),
+        ("top/Main", "SR01:IN"),
+        ("top/Main", "loc://zero"),
+        ("top/Main", "SR01:ZERO"),
+        ("top/parts/part.v2", ":IN"),
+        ("top/parts/part.v2", "loc://zero"),
+        ("top/parts/part.v2", ":ZERO"),
     ]
     assert [(row["nodeId"], row["hidden"]) for row in document["executeActions"]] == [("run", False), ("shell", True)]
     assert document["executeActions"][0] == {
@@ -231,7 +251,7 @@ def test_rows_of_the_clean_tree() -> None:
     assert [(row["nodeId"], row["hidden"]) for row in document["commandButtons"]] == [("run", False), ("shell", True)]
     assert [(row["instance"], row["file"], row["target"]) for row in document["openDisplays"]] == [
         ("", "other.screen.json", "top/other"),
-        ("", "parts/part.v2.screen.json", None),
+        ("", "parts/part.v2.screen.json", "top/parts/part.v2"),
         ("", "gone.screen.json", None),
         ("/h:under", "Main.screen.json", "top/Main"),
         ("", "Main.screen.json", "top/Main"),
@@ -245,7 +265,6 @@ def test_rows_of_the_clean_tree() -> None:
     main = next(screen for screen in document["screens"] if screen["id"] == "top/Main")
     assert [m["name"] for m in main["urlMacros"]] == ["DEV", "P", "UNSET"]  # ``theme`` is the viewer's own
     assert [(r["kind"], r["nodeId"], r["file"]) for r in main["unresolvedRefs"]] == [
-        ("open_display", "run", "parts/part.v2.screen.json"),
         ("open_display", "run", "gone.screen.json"),
         ("embed", "folded", "embedded/_X.part.screen.json"),
         ("embed", "missing", "nope.screen.json"),
@@ -434,7 +453,7 @@ def test_the_markdown_lays_the_tables_out_as_the_ported_report_did() -> None:
     headings = [line for line in lines if line.startswith("## ")]
     assert headings == [
         "## Sources",
-        "## Write bindings (4)",
+        "## Write bindings (8)",
         "## Execute actions (2)",
         "## Command buttons (2)",
         "## Open displays (5)",
@@ -447,12 +466,16 @@ def test_the_markdown_lays_the_tables_out_as_the_ported_report_did() -> None:
         "## Templates",
         "## Files",
     ]
-    at = lines.index("## Write bindings (4)")
+    at = lines.index("## Write bindings (8)")
     assert lines[at + 2] == (
         "| top screen | screen | instance | node | kind | PV as written | PV resolved | local | unresolved macro |"
     )
     assert lines[at + 3] == "|" + "---|" * 9
-    assert lines[at + 4] == "| top/Main | top/Main | (top) | slider | pv-slider | ${DEV}:SET | SR01:SET | no | no |"
+    assert (
+        lines[at + 4]
+        == "| top/Embedded/\\_X.part | top/Embedded/\\_X.part | (top) | knob | pv-slider | PART:X | PART:X | no | no |"
+    )
+    assert lines[at + 5] == "| top/Main | top/Main | (top) | slider | pv-slider | ${DEV}:SET | SR01:SET | no | no |"
     assert "| top/Main | top/Main | (top) | run | regular-button | Run \\| thing | starts \\*it\\* | no |" in lines
     assert lines[lines.index("## Cross-root refs (0)") + 2] == "none"
     assert "- not readable: not valid JSON" in lines
