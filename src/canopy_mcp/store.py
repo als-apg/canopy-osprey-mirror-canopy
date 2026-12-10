@@ -133,7 +133,11 @@ def summarize_description(text: object) -> str:
 
 
 class InvalidDraftId(ValueError):
-    """The id does not match ``^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$``."""
+    """The id is not valid in this store.
+
+    It does not match the id grammar of the store's category (``ID_PATTERN``, or
+    ``LIBRARY_ID_PATTERN`` for a library), or its first segment is reserved.
+    """
 
 
 class DraftNotFound(LookupError):
