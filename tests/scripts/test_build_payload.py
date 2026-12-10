@@ -146,6 +146,7 @@ case "$*" in
     "exec vite build --base=./")
         mkdir -p dist/assets
         cat marker.txt > dist/index.html
+        printf 'BASE=%s STORE=%s\n' "${VITE_CANOPY_BASE_PATH:-unset}" "${VITE_CANOPY_CONFIG_STORE:-unset}" >> "$STUB_LOG.vite"
         # Vite inlines VITE_CANOPY_BASE_PATH as the connection getter's first argument.
         if [ -n "${VITE_CANOPY_BASE_PATH+set}" ]; then base="\"$VITE_CANOPY_BASE_PATH\""; else base="void 0"; fi
         printf 'const c={get baseUrl(){return u(%s,document.baseURI)}};\n' "$base" > dist/assets/index.js
@@ -462,6 +463,12 @@ def test_trace_is_built_with_its_own_build_steps(world):
         "exec vite build --base=./",
         "run check-dist",
     ]
+
+
+def test_trace_is_built_for_the_prefix_without_a_config_store(world):
+    """Trace calls the modules beside its page and, with no Magpie behind FRONT, no config store."""
+    ok(build(world))
+    assert Path(f"{world['log']}.vite").read_text().splitlines() == ["BASE=.. STORE=off"]
 
 
 def test_pnpm_never_sees_trace_and_husky_is_off(world):

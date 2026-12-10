@@ -738,11 +738,14 @@ cp -R "$VIEWER_DIST" "$STAGE/viewer"
 # --- trace -----------------------------------------------------------------------
 if [ "$NO_TRACE" = 0 ]; then
     # canopy serves Trace at {prefix}/trace/, one directory below the modules
-    # its requests go to ({prefix}/mole, /hare, /magpie, /elog, /channels).
+    # its requests go to ({prefix}/mole, /hare, /vole, /elog, /channels).
     # VITE_CANOPY_BASE_PATH=.. tells Trace to send them to the parent directory
     # of its page; unset, it sends them to the site root, where they 404.
+    # canopy relays no Magpie, so VITE_CANOPY_CONFIG_STORE=off: Trace asks for
+    # no site settings document (its defaults come from trace/config.json),
+    # hides its Config store action and ignores a ?config= link.
     (cd "$TRACE_SRC" && js pnpm exec tsc -b \
-        && VITE_CANOPY_BASE_PATH=.. js pnpm exec vite build --base=./) \
+        && VITE_CANOPY_BASE_PATH=.. VITE_CANOPY_CONFIG_STORE=off js pnpm exec vite build --base=./) \
         || die "building the Trace export of $TRACE_SHA failed"
     [ -s "$TRACE_SRC/dist/index.html" ] || die "trace dist missing (dist/index.html)"
     # Vite inlines the base path as the first argument of the connection's
