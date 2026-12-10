@@ -1,4 +1,4 @@
-"""The forward of the CANOPY API: two WebSocket relays, the Mole reads, two Formula Engine POSTs, the e-log and the opt-in PV write.
+"""The forward of the CANOPY API: two WebSocket relays, the Mole reads, two Formula Engine POSTs, the Vole backfill, the e-log and the opt-in PV write.
 
 The served viewer reads live values over ``WS /hare/v1/ws/pvs`` and
 ``WS /formula-engine/v1/ws/formulas``. Both are relayed to ``CANOPY_BASE_URL`` with the
@@ -29,6 +29,16 @@ client encodes into it can leave ``/formula-engine/v1/``. A cross-site request
 :data:`FORMULA_ENGINE_TIMEOUT` seconds is 504 ``formula_eval_timeout`` and one that cannot
 be reached 502, all as ``{code, detail}``. Upstream's status, body and content
 type are returned verbatim.
+
+``GET /vole/v1/pvs/{pv}`` and ``POST /vole/v1/pvs/subscribe`` (read access on
+Vole, the buffer of recent live values) carry Trace's backfill: the samples a
+live plot missed between the archive's last sample and the first live update,
+or during a socket outage, and the request to buffer a PV Vole does not hold
+yet. The GET is forwarded as the Mole reads are (a path that would leave
+``/vole/v1/pvs/`` is 404), the POST as the Formula Engine POSTs are, with a body
+of at most :data:`VOLE_BODY_MAX_BYTES`. An upstream that does not answer within
+:data:`VOLE_TIMEOUT` seconds is 504 ``buffer_service_timeout`` and one that
+cannot be reached 502 ``buffer_service_unavailable``.
 
 With ``CANOPY_PUT_RELAY`` on, ``PUT /hare/v1/pvs/{pv}`` -- and nothing else --
 is relayed exactly: the raw path (no query string) after the same containment
@@ -64,7 +74,8 @@ button instead of asking again on every open.
 
 Every other method and path under the backend's service prefixes answers 405,
 in particular ``PUT /hare/v1/pvs/*`` with the relay off,
-``POST /squirrel/*/restore`` and every Formula Engine path but the two POSTs above. WebSocket connections to any other path fall
+``POST /squirrel/*/restore``, every Formula Engine path but the two POSTs above and
+every Vole path but the two above (its ``_debug`` routes included). WebSocket connections to any other path fall
 through to Starlette's default, which refuses the handshake.
 """
 
@@ -98,7 +109,7 @@ from canopy.core.errors import ErrorCode
 from canopy.core.app_names import APP_NAME_RULE, is_app
 
 RELAYED_PATHS = ("/hare/v1/ws/pvs", "/formula-engine/v1/ws/formulas")
-SERVICE_PREFIXES = ("hare", "formula-engine", "squirrel", "raccoon", "mole")
+SERVICE_PREFIXES = ("hare", "formula-engine", "squirrel", "raccoon", "mole", "vole")
 MOLE_PREFIX = "/mole/v1/"
 MOLE_TIMEOUT = 15.0
 # The Formula Engine HTTP endpoints relayed (POST only), both read access upstream.
@@ -108,6 +119,14 @@ FORMULA_ENGINE_BODY_MAX_BYTES = 256 * 1024
 # Evaluate may read an archive window before computing, so it gets longer than a Mole read.
 FORMULA_ENGINE_TIMEOUT = 30.0
 FORMULA_ENGINE_UNAVAILABLE = "formula_service_unavailable"
+# Vole, read access upstream: a PV's buffered samples (GET) and the request to buffer PVs (POST).
+VOLE_PVS_PREFIX = "/vole/v1/pvs/"
+VOLE_SUBSCRIBE_PATH = "/vole/v1/pvs/subscribe"
+VOLE_TIMEOUT = 15.0
+# Largest subscribe body the relay accepts (a JSON list of PV names).
+VOLE_BODY_MAX_BYTES = 64 * 1024
+VOLE_TIMED_OUT = "buffer_service_timeout"
+VOLE_UNAVAILABLE = "buffer_service_unavailable"
 ELOG_PREFIX = "/elog/v1/"
 ELOG_CONFIG_PATH = "/elog/v1/apps/{app}/config"
 # The e-log's only write routes (canopy.elog.api.v1.apps), relayed with the e-log write key.
@@ -304,11 +323,72 @@ async def _relay_http(
     return Response(upstream.content, status_code=upstream.status_code, headers=relayed)
 
 
-def make_mole_forward(settings: Settings) -> Callable[[Request], Awaitable[Response]]:
-    """The ``GET /mole/v1/{path}`` endpoint forwarding archiver reads to the backend."""
+def _make_get_forward(
+    settings: Settings,
+    prefix: str,
+    timeout_s: float,
+    on_timeout: Callable[[], Response],
+    on_unreachable: Callable[[httpx.TransportError], Response],
+) -> Callable[[Request], Awaitable[Response]]:
+    """A ``GET`` endpoint forwarding reads under ``prefix`` to the backend with the server's read key.
+
+    Only ``Accept`` and the key go upstream, ``api_key`` is dropped, and a path
+    that would leave ``prefix`` once decoded is a 404.
+    """
     base, base_path = _upstream_base(settings)
     headers = auth_headers(settings)
-    timeout = httpx.Timeout(MOLE_TIMEOUT)
+    timeout = httpx.Timeout(timeout_s)
+
+    async def forward(request: Request) -> Response:
+        path = contained_upstream_path(request.scope["path"], request.scope.get("raw_path"), prefix)
+        if path is None:
+            return _error_response(ErrorCode.NOT_FOUND, f"path is not under {prefix}", 404)
+        query = _query_without_api_key(request.scope.get("query_string", b""))
+        url = base.copy_with(raw_path=base_path + path.encode("ascii") + (b"?" + query if query else b""))
+        upstream_headers = {"Accept": request.headers.get("accept", "*/*"), **headers}
+        return await _relay_http(request, "GET", url, upstream_headers, None, timeout, on_timeout, on_unreachable)
+
+    return forward
+
+
+def _make_post_forward(
+    settings: Settings,
+    path: str,
+    body_max_bytes: int,
+    timeout_s: float,
+    on_timeout: Callable[[], Response],
+    on_unreachable: Callable[[httpx.TransportError], Response],
+) -> Callable[[Request], Awaitable[Response]]:
+    """A ``POST`` endpoint forwarding exactly ``path`` to the backend with the server's read key.
+
+    Only ``Content-Type``, ``Accept`` and the key go upstream, ``api_key`` is
+    dropped, the upstream path is ``path`` itself, a cross-site request is 403
+    and a body over ``body_max_bytes`` 413.
+    """
+    base, base_path = _upstream_base(settings)
+    headers = auth_headers(settings)
+    timeout = httpx.Timeout(timeout_s)
+
+    async def forward(request: Request) -> Response:
+        if is_cross_site(request):
+            return _error_response(ErrorCode.BAD_REQUEST, "cross-site requests are not relayed", 403)
+        # The route matched ``path`` exactly; the fixed path is what goes upstream.
+        if request.scope["path"] != path:
+            return _error_response(ErrorCode.NOT_FOUND, f"path is not {path}", 404)
+        body = await read_capped_body(request, body_max_bytes)
+        if body is None:
+            return _error_response(ErrorCode.BAD_REQUEST, f"the request body exceeds {body_max_bytes} bytes", 413)
+        query = _query_without_api_key(request.scope.get("query_string", b""))
+        url = base.copy_with(raw_path=base_path + path.encode("ascii") + (b"?" + query if query else b""))
+        return await _relay_http(
+            request, "POST", url, _relay_headers(request, headers), body, timeout, on_timeout, on_unreachable
+        )
+
+    return forward
+
+
+def make_mole_forward(settings: Settings) -> Callable[[Request], Awaitable[Response]]:
+    """The ``GET /mole/v1/{path}`` endpoint forwarding archiver reads to the backend."""
 
     def timed_out() -> Response:
         return _error_response(
@@ -318,23 +398,11 @@ def make_mole_forward(settings: Settings) -> Callable[[Request], Awaitable[Respo
     def unreachable(exc: httpx.TransportError) -> Response:
         return _error_response(ErrorCode.ARCHIVER_UNAVAILABLE, f"the CANOPY API is unreachable: {exc}", 502)
 
-    async def forward(request: Request) -> Response:
-        path = contained_upstream_path(request.scope["path"], request.scope.get("raw_path"))
-        if path is None:
-            return _error_response(ErrorCode.NOT_FOUND, "path is not under /mole/v1/", 404)
-        query = _query_without_api_key(request.scope.get("query_string", b""))
-        url = base.copy_with(raw_path=base_path + path.encode("ascii") + (b"?" + query if query else b""))
-        upstream_headers = {"Accept": request.headers.get("accept", "*/*"), **headers}
-        return await _relay_http(request, "GET", url, upstream_headers, None, timeout, timed_out, unreachable)
-
-    return forward
+    return _make_get_forward(settings, MOLE_PREFIX, MOLE_TIMEOUT, timed_out, unreachable)
 
 
 def make_formula_engine_post(settings: Settings, path: str) -> Callable[[Request], Awaitable[Response]]:
     """The ``POST`` endpoint for one of :data:`FORMULA_ENGINE_POST_PATHS`, forwarding it to the backend."""
-    base, base_path = _upstream_base(settings)
-    headers = auth_headers(settings)
-    timeout = httpx.Timeout(FORMULA_ENGINE_TIMEOUT)
 
     def timed_out() -> Response:
         return _error_response(
@@ -346,24 +414,29 @@ def make_formula_engine_post(settings: Settings, path: str) -> Callable[[Request
     def unreachable(exc: httpx.TransportError) -> Response:
         return _error_response(FORMULA_ENGINE_UNAVAILABLE, f"the CANOPY API is unreachable: {exc}", 502)
 
-    async def forward(request: Request) -> Response:
-        if is_cross_site(request):
-            return _error_response(ErrorCode.BAD_REQUEST, "cross-site requests are not relayed", 403)
-        # The route matched ``path`` exactly; the fixed path is what goes upstream.
-        if request.scope["path"] != path:
-            return _error_response(ErrorCode.NOT_FOUND, f"path is not {path}", 404)
-        body = await read_capped_body(request, FORMULA_ENGINE_BODY_MAX_BYTES)
-        if body is None:
-            return _error_response(
-                ErrorCode.BAD_REQUEST, f"the request body exceeds {FORMULA_ENGINE_BODY_MAX_BYTES} bytes", 413
-            )
-        query = _query_without_api_key(request.scope.get("query_string", b""))
-        url = base.copy_with(raw_path=base_path + path.encode("ascii") + (b"?" + query if query else b""))
-        return await _relay_http(
-            request, "POST", url, _relay_headers(request, headers), body, timeout, timed_out, unreachable
-        )
+    return _make_post_forward(
+        settings, path, FORMULA_ENGINE_BODY_MAX_BYTES, FORMULA_ENGINE_TIMEOUT, timed_out, unreachable
+    )
 
-    return forward
+
+def _vole_timed_out() -> Response:
+    return _error_response(VOLE_TIMED_OUT, f"the buffer service did not answer within {VOLE_TIMEOUT:g} s", 504)
+
+
+def _vole_unreachable(exc: httpx.TransportError) -> Response:
+    return _error_response(VOLE_UNAVAILABLE, f"the CANOPY API is unreachable: {exc}", 502)
+
+
+def make_vole_get(settings: Settings) -> Callable[[Request], Awaitable[Response]]:
+    """The ``GET /vole/v1/pvs/{pv}`` endpoint forwarding one PV's buffered samples (Trace's backfill)."""
+    return _make_get_forward(settings, VOLE_PVS_PREFIX, VOLE_TIMEOUT, _vole_timed_out, _vole_unreachable)
+
+
+def make_vole_subscribe(settings: Settings) -> Callable[[Request], Awaitable[Response]]:
+    """The ``POST /vole/v1/pvs/subscribe`` endpoint forwarding a request to buffer PVs."""
+    return _make_post_forward(
+        settings, VOLE_SUBSCRIBE_PATH, VOLE_BODY_MAX_BYTES, VOLE_TIMEOUT, _vole_timed_out, _vole_unreachable
+    )
 
 
 def _relay_headers(request: Request, headers: dict[str, str]) -> dict[str, str]:
@@ -385,22 +458,7 @@ def _elog_unreachable(exc: httpx.TransportError) -> Response:
 
 def make_elog_get(settings: Settings) -> Callable[[Request], Awaitable[Response]]:
     """The ``GET /elog/v1/{path}`` endpoint forwarding e-log reads to the backend with the read key."""
-    base, base_path = _upstream_base(settings)
-    headers = auth_headers(settings)
-    timeout = httpx.Timeout(ELOG_TIMEOUT)
-
-    async def forward(request: Request) -> Response:
-        path = contained_upstream_path(request.scope["path"], request.scope.get("raw_path"), ELOG_PREFIX)
-        if path is None:
-            return _error_response(ErrorCode.NOT_FOUND, f"path is not under {ELOG_PREFIX}", 404)
-        query = _query_without_api_key(request.scope.get("query_string", b""))
-        url = base.copy_with(raw_path=base_path + path.encode("ascii") + (b"?" + query if query else b""))
-        upstream_headers = {"Accept": request.headers.get("accept", "*/*"), **headers}
-        return await _relay_http(
-            request, "GET", url, upstream_headers, None, timeout, _elog_timed_out, _elog_unreachable
-        )
-
-    return forward
+    return _make_get_forward(settings, ELOG_PREFIX, ELOG_TIMEOUT, _elog_timed_out, _elog_unreachable)
 
 
 def make_elog_post(settings: Settings, suffix: str) -> Callable[[Request], Awaitable[Response]]:
@@ -515,7 +573,8 @@ def make_put_relay(settings: Settings) -> Callable[[Request], Awaitable[Response
 def make_not_allowed(settings: Settings) -> Callable[[Request], Awaitable[PlainTextResponse]]:
     """The 405 for every other path under a service prefix; its text names what is relayed."""
     relayed = (
-        "the PV and formula WebSockets, GET /mole/v1/, POST /formula-engine/v1/validate and /formula-engine/v1/evaluate"
+        "the PV and formula WebSockets, GET /mole/v1/, POST /formula-engine/v1/validate and /formula-engine/v1/evaluate,"
+        f" GET {VOLE_PVS_PREFIX}<pv> and POST {VOLE_SUBSCRIBE_PATH}"
     )
     if settings.elog_relay:
         relayed += f", GET {ELOG_PREFIX} and POST {ELOG_PREFIX}apps/<app>/entries and /attachments"
@@ -531,12 +590,14 @@ def make_not_allowed(settings: Settings) -> Callable[[Request], Awaitable[PlainT
 
 
 def build_forward_routes(settings: Settings) -> list[BaseRoute]:
-    """The two relays, the Mole GET, the Formula Engine POSTs, the e-log and (relay on) the PV PUT, then a 405 for everything else."""
+    """The two relays, the Mole GET, the Formula Engine POSTs, the Vole GET and POST, the e-log and (relay on) the PV PUT, then a 405 for everything else."""
     routes: list[BaseRoute] = [WebSocketRoute(path, make_relay(settings, path)) for path in RELAYED_PATHS]
     routes.append(Route(MOLE_PREFIX + "{path:path}", make_mole_forward(settings), methods=["GET"]))
     routes.extend(
         Route(path, make_formula_engine_post(settings, path), methods=["POST"]) for path in FORMULA_ENGINE_POST_PATHS
     )
+    routes.append(Route(VOLE_SUBSCRIBE_PATH, make_vole_subscribe(settings), methods=["POST"]))
+    routes.append(Route(VOLE_PVS_PREFIX + "{pv:path}", make_vole_get(settings), methods=["GET"]))
     if settings.put_relay:
         routes.append(Route(PVS_PREFIX + "{pv:path}", make_put_relay(settings), methods=["PUT"]))
     routes.extend(build_elog_routes(settings))
