@@ -144,8 +144,11 @@ case "$*" in
         ;;
     "exec tsc -b") ;;
     "exec vite build --base=./")
-        mkdir -p dist
+        mkdir -p dist/assets
         cat marker.txt > dist/index.html
+        # Vite inlines VITE_CANOPY_BASE_PATH as the connection getter's first argument.
+        if [ -n "${VITE_CANOPY_BASE_PATH+set}" ]; then base="\"$VITE_CANOPY_BASE_PATH\""; else base="void 0"; fi
+        printf 'const c={get baseUrl(){return u(%s,document.baseURI)}};\n' "$base" > dist/assets/index.js
         ;;
     "run check-dist")
         [ -z "${STUB_FAIL_CHECK_DIST:-}" ] || exit 1
