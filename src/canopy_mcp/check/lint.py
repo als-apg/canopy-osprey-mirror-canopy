@@ -56,7 +56,7 @@ from canopy_mcp import formulas
 from canopy_mcp.client import error_reason, borrowed_client
 from canopy_mcp.config import Settings, get_settings
 from canopy_mcp.catalog import Catalog
-from canopy_mcp.channels import WRITE_PV_ACTION, iter_channels, mounts_children
+from canopy_mcp.channels import WRITE_PV_ACTION, hover_channels, iter_channels, mounts_children
 from canopy_mcp.pv_names import name_catalog, normalize_pv
 from canopy.core.color_scheme import get_color_scheme
 from canopy_mcp.check.findings import Finding, node_id, pointer
@@ -334,6 +334,10 @@ def _iter_pvs(doc: dict[str, Any]) -> Iterator[PvRef]:
         props = node.get("props")
         if isinstance(props, dict):
             for sub, name in iter_channels(ntype, props):
+                yield PvRef(name, nid, (*path, "props", *sub))
+            # A hover label's channels are no channel the node shows, but a typo in one is
+            # still a typo.
+            for sub, name in hover_channels(props):
                 yield PvRef(name, nid, (*path, "props", *sub))
             actions = props.get("actions")
             for a, action in enumerate(actions if isinstance(actions, list) else []):

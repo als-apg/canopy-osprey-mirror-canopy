@@ -94,8 +94,10 @@ _RENDERER_NATIVE_TYPES = frozenset({"absolute-canvas", EMBED_TYPE})
 
 # Prop keys that name a PV channel, at any depth (JS `^(...)$`, so fullmatch).
 CHANNEL_KEY = re.compile(r"pv|pvName|channel|[A-Za-z0-9]+_channels?|[a-z][A-Za-z0-9]*(?:Channel|PV)")
-# Props never read for channels.
-SKIPPED_PROPS = frozenset({"actions", "macros", "rules"})
+# Props never read for channels: actions write, rules are read separately, an embed's
+# macros are values for the child, not PVs of this screen, and the channels of a hover
+# label are subscribed only while the label shows (:func:`hover_channels`).
+SKIPPED_PROPS = frozenset({"actions", "macros", "rules", "hoverLabelLines"})
 
 
 def is_unmapped(ntype: Any) -> bool:
@@ -121,6 +123,20 @@ def iter_channels(ntype: Any, props: Any) -> Iterator[tuple[Path, str]]:
     for key, value in props.items():
         if key not in SKIPPED_PROPS:
             yield from _walk(value, key, (key,))
+
+
+def hover_channels(props: Any) -> Iterator[tuple[Path, str]]:
+    """``(path under props, string)`` for every channel a node's hover label reads, in order.
+
+    The runtime's ``hoverLabelLines``: each entry of the ``hoverLabelLines`` list that is an
+    object with a non-blank string ``pv``. Not a channel the node shows: the label reads it
+    only while it shows.
+    """
+    lines = props.get("hoverLabelLines") if isinstance(props, dict) else None
+    for i, line in enumerate(lines if isinstance(lines, list) else []):
+        pv = line.get("pv") if isinstance(line, dict) else None
+        if isinstance(pv, str) and pv.strip():
+            yield ("hoverLabelLines", i, "pv"), pv
 
 
 def _walk(value: Any, key: str, path: Path) -> Iterator[tuple[Path, str]]:
