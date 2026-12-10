@@ -77,7 +77,7 @@ PUSH_IMAGE_SUFFIXES = IMAGE_SUFFIXES - {".svg"}
 # rule kinds, each compared on ``segment.casefold()`` (the tables hold folded forms): the exact
 # names, a leading ``.`` or ``-``, and the endings. A deployment adds its own exact names
 # (``CANOPY_LIBRARY_IGNORED_NAMES``, such as the files its build leaves out); read every rule
-# through ``is_reserved_segment``.
+# through ``is_reserved_segment``, or ``is_ignored_name`` for the library's rule (no ``-``).
 RESERVED_SEGMENTS = frozenset({"__pycache__", ".git", ".venv", ".pytest_cache"})
 RESERVED_PREFIXES = (".", "-")
 RESERVED_ENDINGS = (".swp", ".swo", ".pyc", ".pyo", ".pyd", ".log", ".pid")
@@ -337,14 +337,15 @@ def _clean_parts(relpath: str) -> list[str] | None:
 def asset_relpath_reason(relpath: str) -> Literal["invalid_ref"] | None:
     """``'invalid_ref'`` when ``relpath`` (draft-id space) cannot name a stored image, else ``None``.
 
-    Every segment must fullmatch ``ASSET_SEGMENT`` and none may end in
-    ``.screen.json``; the last one must carry an ``IMAGE_SUFFIXES`` suffix.
+    Every segment must fullmatch ``ASSET_SEGMENT``, and none may start with ``.``
+    (the store serves nothing under such a name) or end in ``.screen.json``; the
+    last one must carry an ``IMAGE_SUFFIXES`` suffix.
     """
     parts = _clean_parts(relpath) if isinstance(relpath, str) else None
     if parts is None:
         return "invalid_ref"
     for part in parts:
-        if not ASSET_SEGMENT.fullmatch(part) or part.lower().endswith(SCREEN_SUFFIX):
+        if not ASSET_SEGMENT.fullmatch(part) or part.startswith(".") or part.lower().endswith(SCREEN_SUFFIX):
             return "invalid_ref"
     if Path(parts[-1].lower()).suffix not in IMAGE_SUFFIXES:
         return "invalid_ref"
@@ -390,22 +391,33 @@ def is_channel_index(parts: Sequence[str]) -> bool:
     return len(parts) == 3 and parts[0] == "screens" and parts[2] == CHANNEL_INDEX_FILE
 
 
-def is_reserved_segment(segment: str, extra: Iterable[str] = ()) -> bool:
-    """Whether ``segment`` is one the push grammar reserves.
+def is_ignored_name(segment: str, ignored_names: Iterable[str] = ()) -> bool:
+    """Whether a file or directory called ``segment`` is one a copy of the library leaves out.
 
-    True for a ``RESERVED_SEGMENTS`` name or an ``extra`` name (the deployment's
-    ``CANOPY_LIBRARY_IGNORED_NAMES``, case-folded), a ``RESERVED_PREFIXES`` start or a
-    ``RESERVED_ENDINGS`` end, each compared on ``segment.casefold()``: ``__PYCACHE__``
-    and ``x.SWP`` are reserved. A pure check; it does not say whether the segment
-    matches ``ID_PATTERN`` or ``ASSET_SEGMENT``.
+    True for a name starting with ``.``, for a ``RESERVED_SEGMENTS`` name, for a name in
+    ``ignored_names`` (the deployment's ``CANOPY_LIBRARY_IGNORED_NAMES``, case-folded) and
+    for a name with a ``RESERVED_ENDINGS`` end, each compared on ``segment.casefold()``.
+    The library listing refuses these names, and the library store neither lists nor
+    serves anything under one.
     """
     folded = segment.casefold()
     return (
-        folded in RESERVED_SEGMENTS
-        or folded in extra
-        or folded.startswith(RESERVED_PREFIXES)
+        folded.startswith(".")
+        or folded in RESERVED_SEGMENTS
+        or folded in ignored_names
         or folded.endswith(RESERVED_ENDINGS)
     )
+
+
+def is_reserved_segment(segment: str, extra: Iterable[str] = ()) -> bool:
+    """Whether ``segment`` is one the push grammar reserves.
+
+    The names :func:`is_ignored_name` gives (with ``extra`` as the deployment's names)
+    and, besides them, a ``RESERVED_PREFIXES`` start (``-`` is the one they lack: a
+    command line would read it as an option): ``__PYCACHE__``, ``x.SWP`` and ``-rf`` are reserved. A pure check; it
+    does not say whether the segment matches ``ID_PATTERN`` or ``ASSET_SEGMENT``.
+    """
+    return is_ignored_name(segment, extra) or segment.casefold().startswith(RESERVED_PREFIXES)
 
 
 def first_forbidden_pointer(doc: Any) -> str | None:
@@ -460,6 +472,7 @@ class DraftStore:
         read_only: bool = False,
         category: str = DRAFTS,
         reserved: Iterable[str] = (),
+        ignored_names: Iterable[str] = (),
         cache_file: Path | str | None = None,
     ):
         self.root = Path(root)
@@ -472,6 +485,9 @@ class DraftStore:
         self._id_pattern = id_pattern(category)
         # First id segments this store neither lists, serves nor accepts (``check_id``).
         self.reserved = frozenset(reserved)
+        # A library's deployment names (``CANOPY_LIBRARY_IGNORED_NAMES``, case-folded): no
+        # path below the root that uses one is listed or served, as the listing refuses it.
+        self.ignored_names = frozenset(name.casefold() for name in ignored_names)
         self._lock = asyncio.Lock()
         # path -> ((st_ino, st_mtime_ns, st_size), rev); a changed stat means re-hash.
         self._revs: dict[Path, tuple[tuple[int, int, int], str]] = {}
@@ -542,13 +558,54 @@ class DraftStore:
     # --- reading ------------------------------------------------------------
 
     def _contained(self, path: Path) -> Path | None:
-        """``path`` fully resolved when it is a regular file inside the root, else ``None``.
+        """``path`` (under the root) resolved when this store admits it (:meth:`_admitted`), else ``None``.
 
-        Every draft read goes through here, so a symlink under ``screens/`` that
-        points outside the store is never read, hashed, listed or served; it
-        counts as no draft at all.
+        Every draft read goes through here, so a file the store does not admit is
+        never read, hashed, listed or served; it counts as no draft at all.
         """
-        return contained_file(self.root, path.relative_to(self.root))
+        return self._admitted(path.relative_to(self.root).parts)
+
+    def _admitted(self, parts: Sequence[str]) -> Path | None:
+        """The file ``parts`` (a path below the root, split on ``/``) names, resolved, when this store admits it.
+
+        ``None`` when it does not. Every read and every served file goes through
+        here. Both stores admit only a path ``screens/<...>`` in which no segment
+        below ``screens/`` starts with ``.``.
+
+        A library admits what its listing (:mod:`canopy_mcp.listing`) lists: no
+        segment is an ignored name (:func:`is_ignored_name`, with the deployment's
+        names) or holds a forbidden character, nothing below the root is a
+        symlink (the root itself may be one), and the file is a regular file.
+
+        A personal store admits a regular file that resolves under its own
+        ``screens/``, the directory its writes are held to; a symlink inside it is
+        followed.
+        """
+        if len(parts) < 2 or parts[0] != "screens" or any(part.startswith(".") for part in parts[1:]):
+            return None
+        try:
+            base = self.root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if self.category != LIBRARY:
+            try:
+                target = base.joinpath(*parts).resolve(strict=True)
+            except (OSError, RuntimeError):
+                return None
+            return target if target.is_relative_to(base / "screens") and target.is_file() else None
+        if any(
+            is_ignored_name(part, self.ignored_names) or has_forbidden_char(part, in_name=True) for part in parts[1:]
+        ):
+            return None
+        target = base.joinpath(*parts)
+        try:
+            for depth in range(1, len(parts) + 1):
+                mode = os.lstat(base.joinpath(*parts[:depth])).st_mode
+                if stat.S_ISLNK(mode):
+                    return None
+        except OSError:
+            return None
+        return target if stat.S_ISREG(mode) else None
 
     def _remember(self, path: Path, key: tuple[int, int, int] | None, rev: str) -> None:
         if key is None:
@@ -1019,11 +1076,11 @@ class DraftStore:
 
         Only draft screens and images are served, and in a library store the
         channel index of a folder (:func:`is_channel_index`) up to
-        :data:`MAX_CHANNEL_INDEX_BYTES`. Anything that could leave the
-        root -- ``..`` in any encoding, absolute paths, backslashes, NUL, symlinks
-        pointing outside -- is refused. A store of another category than ``drafts``
-        serves only what lies under ``screens/``, and a reserved first segment (at
-        the root or under ``screens/``) is never served. Both rules apply to the
+        :data:`MAX_CHANNEL_INDEX_BYTES`, each only when the store admits it
+        (:meth:`_admitted`: under ``screens/``, no dot name, and in a library what
+        the listing lists). Anything that could leave the root -- ``..`` in any
+        encoding, absolute paths, backslashes, NUL -- is refused, and so is a
+        reserved first id segment under ``screens/``. Every rule applies to the
         decoded path.
         """
         decoded = fully_unquoted(relpath)  # undo nested percent-encoding (%252e -> %2e -> .)
@@ -1032,12 +1089,10 @@ class DraftStore:
         parts = _clean_parts(decoded)
         if parts is None:
             return None
-        if self.category != DRAFTS and parts[0] != "screens":
-            return None
-        if parts[0] in self.reserved or (parts[0] == "screens" and len(parts) > 1 and parts[1] in self.reserved):
+        if len(parts) > 1 and parts[1] in self.reserved:
             return None
         if self.category == LIBRARY and is_channel_index(parts):
-            target = contained_file(self.root, Path(*parts))
+            target = self._admitted(parts)
             try:
                 return target if target is not None and target.stat().st_size <= MAX_CHANNEL_INDEX_BYTES else None
             except OSError:
@@ -1045,7 +1100,7 @@ class DraftStore:
         name = parts[-1].lower()
         if not (name.endswith(SCREEN_SUFFIX) or Path(name).suffix in IMAGE_SUFFIXES):
             return None
-        return contained_file(self.root, Path(*parts))
+        return self._admitted(parts)
 
     def list(self) -> list[str]:
         """Every stored draft id, sorted.
@@ -1064,14 +1119,16 @@ class DraftStore:
 
         The walk is the one ``screens.rglob("*.screen.json")`` makes: it descends
         directories, never a symlink to one. It also passes over a directory whose
-        name no id can hold, and the reserved first segments. An entry is yielded
+        name no id can hold, the reserved first segments and, in a library, every
+        name the listing ignores (:func:`is_ignored_name`). An entry is yielded
         for any kind of file, so the caller decides whether it is a draft.
 
         ``plain`` says the directory listing itself shows a regular file with no
         symlink between the store root and it: such an entry resolves to itself
         inside the store, so it is a draft without ``_contained``. Every other
         entry (a symlink, another kind of file, anything under a symlinked
-        ``screens``) is a draft only when ``_contained`` says so.
+        ``screens``) is a draft only when ``_contained`` says so, which in a
+        library it never does.
         """
         if not self.screens.is_dir():
             return
@@ -1080,9 +1137,8 @@ class DraftStore:
         segment = LIBRARY_ID_SEGMENT if library else ID_SEGMENT
 
         def skipped(name: str) -> bool:
-            # A library directory spelled like what a build or an editor leaves behind holds no screen.
-            folded = name.casefold()
-            return library and (folded in RESERVED_SEGMENTS or folded.endswith(RESERVED_ENDINGS))
+            # A library name its listing ignores (what a build or an editor leaves behind) holds no screen.
+            return library and is_ignored_name(name, self.ignored_names)
 
         pending = [(os.fspath(self.screens), "")]
         while pending:
@@ -1095,7 +1151,7 @@ class DraftStore:
                 for entry in entries:
                     name = entry.name
                     try:
-                        if name.endswith(SCREEN_SUFFIX):
+                        if name.endswith(SCREEN_SUFFIX) and not skipped(name):
                             draft_id = id_prefix + name[: -len(SCREEN_SUFFIX)]
                             if self._id_pattern.fullmatch(draft_id) and not self.reserves(draft_id):
                                 plain = direct and entry.is_file(follow_symlinks=False)
@@ -1108,7 +1164,11 @@ class DraftStore:
 
 
 def open_stores(
-    drafts_dir: Path | str, library_dir: Path | str | None, *, cache_dir: Path | str | None = None
+    drafts_dir: Path | str,
+    library_dir: Path | str | None,
+    *,
+    cache_dir: Path | str | None = None,
+    ignored_names: Iterable[str] = (),
 ) -> tuple[DraftStore, DraftStore | None]:
     """The personal store over ``drafts_dir`` and the read-only library store over ``library_dir``.
 
@@ -1118,7 +1178,8 @@ def open_stores(
 
     With a ``cache_dir`` each store keeps its listing between runs in a file of
     its own there (:func:`listing_cache_path`); nothing is ever written into the
-    library's tree.
+    library's tree. ``ignored_names`` are the deployment's library names
+    (``CANOPY_LIBRARY_IGNORED_NAMES``), given to the library store only.
     """
 
     def cache(root: Path | str) -> Path | None:
@@ -1128,5 +1189,11 @@ def open_stores(
         return DraftStore(drafts_dir, cache_file=cache(drafts_dir)), None
     return (
         DraftStore(drafts_dir, reserved=(LIBRARY,), cache_file=cache(drafts_dir)),
-        DraftStore(library_dir, read_only=True, category=LIBRARY, cache_file=cache(library_dir)),
+        DraftStore(
+            library_dir,
+            read_only=True,
+            category=LIBRARY,
+            ignored_names=ignored_names,
+            cache_file=cache(library_dir),
+        ),
     )

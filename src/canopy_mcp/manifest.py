@@ -284,7 +284,12 @@ def open_manifests(settings: Settings) -> Manifests:
     key = (Path(settings.drafts_dir).resolve(), Path(library_dir).resolve() if library_dir is not None else None)
     manifests = _open.get(key)
     if manifests is None:
-        store, library = open_stores(settings.drafts_dir, library_dir, cache_dir=settings.listing_cache_dir)
+        store, library = open_stores(
+            settings.drafts_dir,
+            library_dir,
+            cache_dir=settings.listing_cache_dir,
+            ignored_names=settings.library_ignored_name_set,
+        )
         manifests = _open[key] = Manifests(store, library)
     manifests.max_age = settings.manifest_max_age_s
     return manifests
