@@ -460,7 +460,7 @@ async def test_reserved_endings_apply_to_whole_segments_only(settings, name: str
         assert (await request_push("rf/view", "sr/rf", "note"))["files"] == [f"img/{name}", "view.screen.json"]
 
 
-@pytest.mark.parametrize("directory", ["x.log", ".hidden", "CLAUDE.local.md", "a.pyc"])
+@pytest.mark.parametrize("directory", ["x.log", "CLAUDE.local.md", "a.pyc"])
 async def test_an_image_under_a_reserved_directory_is_refused(settings, directory: str) -> None:
     refusals = await _grammar_refusals(
         settings,
@@ -471,6 +471,16 @@ async def test_an_image_under_a_reserved_directory_is_refused(settings, director
     )
 
     assert [(r["code"], r["path"]) for r in refusals] == [("reserved_segment", f"{directory}/logo.png")]
+
+
+async def test_an_image_under_a_dot_directory_is_an_unresolved_ref(settings) -> None:
+    # The store serves no dot name, so the ref is refused before the push grammar runs.
+    _put(settings, {"rf/view.screen.json": _doc(_image("i", ".hidden/logo.png")), "rf/.hidden/logo.png": PNG})
+    result = await request_push("rf/view", "sr/rf", "note")
+
+    assert (result["refused"], result["reason"]) == (True, "closure_refused"), result
+    assert [r["code"] for r in result["refusals"]] == ["unresolved_ref"]
+    assert not Path(settings.push_dir).exists()
 
 
 async def test_an_svg_is_refused(settings) -> None:
