@@ -661,8 +661,8 @@ def _under_rescan(template: str, macros: dict, listed: dict | None = None) -> st
         pytest.param("$(P$(I))/x.json", {"I": ")/..", "P": "p"}, id="an index that closes the name"),
         pytest.param("${A}/x.json", {"A": "\\$(B)", "B": ".."}, id="an escaped reference a value un-escapes"),
         pytest.param("${A}$(B)/x.json", {"A": "\\", "B": "b"}, id="a backslash a value puts before a reference"),
-        # Beyond the runtime's cases (each checked against its embedFile): an index that opens
-        # a default; the default the template then reads ends inside a marked value.
+        # An index that opens a default; the default the template then reads ends inside a
+        # marked value. Refused on purpose, even when the default is harmless.
         pytest.param("$(P$(I))/x.json", {"I": "=.."}, id="an index that opens a default"),
         pytest.param("$(P$(I))/x.json", {"I": "=a", "P": ".."}, id="an index that opens a default, name set"),
         pytest.param("$(P$(I))/x.json", {"I": "=a"}, id="an index whose default ends inside the value"),

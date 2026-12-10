@@ -684,6 +684,8 @@ def _plain_macro_values(marked: str) -> bool:
             from_value = True
         elif c == _VALUE_END:
             depth -= 1
+            # A value that supplies a default's `=` splits its marks; refused on purpose, even
+            # when the default it opens is harmless.
             if depth < 0:
                 return False
             if depth == 0:
