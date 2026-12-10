@@ -4354,6 +4354,656 @@
           "HID:E3"
         ]
       }
+    },
+    {
+      "name": "group: an embed shows the top-level group its base group names (macros expanded, rules ignored); a nested or empty name shows the whole screen",
+      "screenPath": "grp/top",
+      "docs": {
+        "grp/top": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "grp-top",
+          "metadata": {
+            "title": "grp-top",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [
+            {
+              "name": "STATE",
+              "default": "Open"
+            }
+          ],
+          "root": {
+            "id": "grp-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 100,
+              "height": 100
+            },
+            "children": [
+              {
+                "id": "t0",
+                "type": "embedded-display",
+                "props": {
+                  "file": "grp-symbol.screen.json",
+                  "group": "${STATE}",
+                  "macros": {
+                    "DEV": "A"
+                  }
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                },
+                "rules": [
+                  {
+                    "id": "r0",
+                    "name": "state",
+                    "targetProperty": "group",
+                    "default": "Closed",
+                    "pvs": [
+                      {
+                        "name": "SW:STATE",
+                        "trigger": true
+                      }
+                    ],
+                    "conditions": [
+                      {
+                        "expression": "{0} == 1",
+                        "value": "Open"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "t1",
+                "type": "embedded-display",
+                "props": {
+                  "file": "grp-symbol.screen.json",
+                  "group": "Nested",
+                  "macros": {
+                    "DEV": "B"
+                  }
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t2",
+                "type": "embedded-display",
+                "props": {
+                  "file": "grp-symbol.screen.json",
+                  "group": "",
+                  "macros": {
+                    "DEV": "C"
+                  }
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        },
+        "grp/grp-symbol": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "grp-symbol",
+          "metadata": {
+            "title": "grp-symbol",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "grp-symbol-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 100,
+              "height": 100
+            },
+            "children": [
+              {
+                "id": "s0",
+                "type": "group",
+                "props": {
+                  "name": "Closed"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 40,
+                  "height": 40
+                },
+                "children": [
+                  {
+                    "id": "s0a",
+                    "type": "pv-label",
+                    "props": {
+                      "pv": "${DEV}:CLOSED"
+                    },
+                    "geometry": {
+                      "x": 5,
+                      "y": 5,
+                      "width": 10,
+                      "height": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "s1",
+                "type": "group-box",
+                "props": {
+                  "name": "Open"
+                },
+                "geometry": {
+                  "x": 50,
+                  "y": 50,
+                  "width": 40,
+                  "height": 40
+                },
+                "children": [
+                  {
+                    "id": "s1a",
+                    "type": "pv-label",
+                    "props": {
+                      "pv": "${DEV}:OPEN"
+                    },
+                    "geometry": {
+                      "x": 60,
+                      "y": 60,
+                      "width": 10,
+                      "height": 10
+                    }
+                  },
+                  {
+                    "id": "s1b",
+                    "type": "embedded-display",
+                    "props": {
+                      "file": "grp-leaf.screen.json"
+                    },
+                    "geometry": {
+                      "x": 70,
+                      "y": 70,
+                      "width": 10,
+                      "height": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "s2",
+                "type": "group",
+                "props": {},
+                "geometry": {
+                  "x": 0,
+                  "y": 50,
+                  "width": 40,
+                  "height": 40
+                },
+                "children": [
+                  {
+                    "id": "s2a",
+                    "type": "group",
+                    "props": {
+                      "name": "Nested"
+                    },
+                    "geometry": {
+                      "x": 0,
+                      "y": 50,
+                      "width": 20,
+                      "height": 20
+                    },
+                    "children": [
+                      {
+                        "id": "s2b",
+                        "type": "pv-label",
+                        "props": {
+                          "pv": "${DEV}:NESTED"
+                        },
+                        "geometry": {
+                          "x": 0,
+                          "y": 50,
+                          "width": 10,
+                          "height": 10
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "grp/grp-leaf": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "grp-leaf",
+          "metadata": {
+            "title": "grp-leaf",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "grp-leaf-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 100,
+              "height": 100
+            },
+            "children": [
+              {
+                "id": "l0",
+                "type": "pv-label",
+                "props": {
+                  "pv": "${DEV}:LEAF"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        }
+      },
+      "docsRaw": {},
+      "invalidDocs": [],
+      "top": "grp/top",
+      "macros": {},
+      "expect": {
+        "nodes": [
+          {
+            "screen": "grp/top",
+            "instance": "",
+            "nodeId": "grp-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/top",
+            "instance": "",
+            "nodeId": "t0",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-symbol.screen.json",
+              "group": "Open",
+              "macros": {
+                "DEV": "A"
+              }
+            },
+            "ruleChannels": [
+              "SW:STATE"
+            ],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/top",
+            "instance": "",
+            "nodeId": "t1",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-symbol.screen.json",
+              "group": "Nested",
+              "macros": {
+                "DEV": "B"
+              }
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/top",
+            "instance": "",
+            "nodeId": "t2",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-symbol.screen.json",
+              "group": "",
+              "macros": {
+                "DEV": "C"
+              }
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/0:t0",
+            "nodeId": "grp-symbol-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/0:t0",
+            "nodeId": "s1a",
+            "type": "pv-label",
+            "props": {
+              "pv": "A:OPEN"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/0:t0",
+            "nodeId": "s1b",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-leaf.screen.json"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/0:t0/0:s1b",
+            "nodeId": "grp-leaf-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/0:t0/0:s1b",
+            "nodeId": "l0",
+            "type": "pv-label",
+            "props": {
+              "pv": "A:LEAF"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "grp-symbol-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s0",
+            "type": "group",
+            "props": {
+              "name": "Closed"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s0a",
+            "type": "pv-label",
+            "props": {
+              "pv": "B:CLOSED"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s1",
+            "type": "group-box",
+            "props": {
+              "name": "Open"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s1a",
+            "type": "pv-label",
+            "props": {
+              "pv": "B:OPEN"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s1b",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-leaf.screen.json"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s2",
+            "type": "group",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s2a",
+            "type": "group",
+            "props": {
+              "name": "Nested"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/1:t1",
+            "nodeId": "s2b",
+            "type": "pv-label",
+            "props": {
+              "pv": "B:NESTED"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/1:t1/0:s1b",
+            "nodeId": "grp-leaf-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/1:t1/0:s1b",
+            "nodeId": "l0",
+            "type": "pv-label",
+            "props": {
+              "pv": "B:LEAF"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "grp-symbol-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s0",
+            "type": "group",
+            "props": {
+              "name": "Closed"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s0a",
+            "type": "pv-label",
+            "props": {
+              "pv": "C:CLOSED"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s1",
+            "type": "group-box",
+            "props": {
+              "name": "Open"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s1a",
+            "type": "pv-label",
+            "props": {
+              "pv": "C:OPEN"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s1b",
+            "type": "embedded-display",
+            "props": {
+              "file": "grp-leaf.screen.json"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s2",
+            "type": "group",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s2a",
+            "type": "group",
+            "props": {
+              "name": "Nested"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-symbol",
+            "instance": "/2:t2",
+            "nodeId": "s2b",
+            "type": "pv-label",
+            "props": {
+              "pv": "C:NESTED"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/2:t2/0:s1b",
+            "nodeId": "grp-leaf-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "grp/grp-leaf",
+            "instance": "/2:t2/0:s1b",
+            "nodeId": "l0",
+            "type": "pv-label",
+            "props": {
+              "pv": "C:LEAF"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          }
+        ],
+        "pvs": [
+          "A:LEAF",
+          "A:OPEN",
+          "B:CLOSED",
+          "B:LEAF",
+          "B:NESTED",
+          "B:OPEN",
+          "C:CLOSED",
+          "C:LEAF",
+          "C:NESTED",
+          "C:OPEN",
+          "SW:STATE"
+        ]
+      }
     }
   ]
 }
