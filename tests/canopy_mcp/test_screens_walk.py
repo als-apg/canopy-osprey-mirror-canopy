@@ -60,7 +60,7 @@ def test_mapped_types_equal_the_vectors():
 
 def test_every_case_has_a_unique_name():
     names = [case["name"] for case in CASES]
-    assert len(names) == len(set(names)) == 14
+    assert len(names) == len(set(names)) == 17
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"][:60] for case in CASES])
@@ -94,7 +94,7 @@ def _case(prefix: str) -> dict:
 
 
 def test_instance_macros_and_unresolved_flag(tmp_path):
-    nodes, _ = _run(_case("macros:"), tmp_path)
+    nodes, _ = _run(_case("macros: defaults"), tmp_path)
     by_id = {node["nodeId"]: node for node in nodes}
     assert by_id["m1"]["macros"]["P"] == "SR:BPM"
     assert by_id["m1"]["unresolvedMacro"] is False
