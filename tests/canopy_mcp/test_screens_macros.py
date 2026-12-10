@@ -124,6 +124,28 @@ def test_a_text_that_never_resolves_is_unescaped_when_given_back():
     assert substitute("cost \\$5 $(A)", {"A": "$(A)x"}) == "cost $5 $(A)"
 
 
+def test_a_text_is_given_back_as_written_when_a_replacement_grows_it_by_more_than_4096():
+    # The growth is counted against the template: 4096 more characters resolve, 4097 do not.
+    assert substitute("$(A)", {"A": "a" * 4100}) == "a" * 4100
+    assert substitute("$(A)", {"A": "a" * 4101}) == "$(A)"
+    assert substitute("\\$x $(A)", {"A": "a" * 4101}) == "$x $(A)"
+    # A text that grows step by step stops at the step that crosses the bound.
+    assert substitute("$(A)$(A)$(A)", {"A": "a" * 2000}) == "$(A)$(A)$(A)"
+
+
+def _doubling_list(n: int) -> dict[str, str]:
+    """``M0`` is ``x``, each later name two uses of the one before it: ``M<k>`` doubles to 2^k characters."""
+    return {f"M{k}": "x" if k == 0 else f"$(M{k - 1})$(M{k - 1})" for k in range(n)}
+
+
+def test_a_chain_of_doubling_defaults_stops_at_the_one_that_grows_past_the_bound():
+    doc = _screen("s", macros=[{"name": name, "default": value} for name, value in _doubling_list(20).items()])
+    out, _ = screens._resolve_screen_macros(doc, {})
+    assert out["M12"] == "x" * 4096
+    assert out["M13"] == "$(M12)$(M12)"
+    assert out["M19"] == "$(M18)$(M18)"
+
+
 def test_an_escaped_reference_is_text_without_its_backslash():
     assert substitute("\\$(M)", {"M": "m"}) == "$(M)"
     assert substitute("\\${M}", {"M": "m"}) == "${M}"
@@ -227,6 +249,15 @@ def test_the_name_being_defined_reads_the_parent():
 def test_a_cycle_in_the_list_ends_with_its_references_left():
     out = child_macros({}, {"A": "${B}x", "B": "${A}y"})
     assert has_macro(out["A"]) and has_macro(out["B"])
+
+
+def test_a_doubling_list_stops_at_the_name_that_grows_past_the_bound():
+    out = child_macros({}, _doubling_list(20))
+    assert out["M12"] == "x" * 4096
+    assert out["M13"] == "$(M12)$(M12)"
+    assert out["M19"] == "$(M18)$(M18)"
+    # What a use of a stopped name gives is bounded the same way.
+    assert substitute("$(M13)", out) == "$(M13)"
 
 
 def test_a_list_of_an_embed_reads_its_own_names_in_the_walk(tmp_path):
