@@ -391,6 +391,18 @@ async def test_a_changed_navigation_is_told_to_the_listeners(tmp_path, roots):
     assert heard == [second, first]
 
 
+async def test_a_finished_listing_is_never_shared(tmp_path, roots, monkeypatch):
+    # A flight's own cleanup is a scheduled callback, and a caller can resume before it
+    # runs and ask again. Holding the cleanup back makes that order certain.
+    drafts, library = roots
+    manifests = Manifests(*open_stores(drafts, library))
+    monkeypatch.setattr(manifests, "_landed", lambda key, flight: None)
+    await manifests.serve()
+    (library / "navigation.json").write_text(json.dumps(NAVIGATION), encoding="utf-8")
+    body, _ = await manifests.serve()
+    assert json.loads(body)["navigation"] == NAVIGATION
+
+
 async def test_the_watch_looks_only_while_somebody_wants_to_know(tmp_path, roots, monkeypatch):
     drafts, library = roots
     manifests = Manifests(*open_stores(drafts, library))
