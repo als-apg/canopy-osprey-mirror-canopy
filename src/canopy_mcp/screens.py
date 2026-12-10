@@ -325,7 +325,7 @@ def _expand(template: str, lookup: _Lookup) -> str:
     reference (``B=$(A)b``) and a name built of references (``$(P$(I))``) resolve too. A
     ``$`` with a backslash right before it starts no reference, and every ``\\$`` becomes
     ``$`` at the end. A text that needs more than ``_MAX_REPLACEMENTS`` replacements (a
-    cycle) is given back as written.
+    cycle) is given back as written, each ``\\$`` made ``$`` as on any other exit.
     """
     if "$" not in template:
         return template
@@ -350,7 +350,7 @@ def _expand(template: str, lookup: _Lookup) -> str:
             continue
         replaced += 1
         if replaced > _MAX_REPLACEMENTS:
-            return template
+            return template.replace("\\$", "$")
         text = text[:i] + (value if value is not None else text[reference[1] + 1 : end]) + text[end + 1 :]
         closing_brace = _brace_finder(text)
         i = text.find("$")

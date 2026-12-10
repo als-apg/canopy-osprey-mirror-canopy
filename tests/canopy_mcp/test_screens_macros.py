@@ -119,6 +119,11 @@ def test_a_reference_that_never_resolves_is_given_back_as_written_after_100_repl
     assert substitute("$(M0)", {**chain(100), "M100": "end"}) == "$(M0)"
 
 
+def test_a_text_that_never_resolves_is_unescaped_when_given_back():
+    assert substitute("\\$(M) $(A)", {"A": "$(A)x", "M": "m"}) == "$(M) $(A)"
+    assert substitute("cost \\$5 $(A)", {"A": "$(A)x"}) == "cost $5 $(A)"
+
+
 def test_an_escaped_reference_is_text_without_its_backslash():
     assert substitute("\\$(M)", {"M": "m"}) == "$(M)"
     assert substitute("\\${M}", {"M": "m"}) == "${M}"
