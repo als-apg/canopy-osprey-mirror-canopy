@@ -56,7 +56,12 @@ from canopy_mcp import formulas
 from canopy_mcp.client import error_reason, borrowed_client
 from canopy_mcp.config import Settings, get_settings
 from canopy_mcp.catalog import Catalog
-from canopy_mcp.channels import WRITE_PV_ACTION, hover_channels, iter_channels, mounts_children
+from canopy_mcp.channels import (
+    WRITE_PV_ACTION,
+    iter_channels,
+    hover_channels,
+    mounts_children,
+)
 from canopy_mcp.pv_names import name_catalog, normalize_pv
 from canopy.core.color_scheme import get_color_scheme
 from canopy_mcp.check.findings import Finding, node_id, pointer
