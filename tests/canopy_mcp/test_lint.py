@@ -223,6 +223,15 @@ def test_collect_pvs_reads_any_channel_prop():
     ]
 
 
+def test_collect_pvs_reads_a_hover_line_apart_from_the_channels():
+    lines = [{"pv": "DEV:1:Current", "label": "I"}, {"text": "note"}, {"pv": "  "}, "x", {"pv": 3}]
+    doc = _doc(_node("b", "pv-button", props={"pv": "DEV:1:SP", "hoverLabelLines": lines}))
+    assert [(r.name, r.node_id, r.path) for r in collect_pvs(doc)] == [
+        ("DEV:1:SP", "b", ("root", "children", 0, "props", "pv")),
+        ("DEV:1:Current", "b", ("root", "children", 0, "props", "hoverLabelLines", 0, "pv")),
+    ]
+
+
 async def test_any_channel_prop_reaches_raccoon(httpx_mock, client):
     httpx_mock.add_response(url=URL, method="POST", json={"known": ["SR:LO"], "unknown": ["SR:CTRL"]})
     doc = _doc(_node("s", "pv-slider", props={"controlPV": "SR:CTRL", "limits": {"lowChannel": "SR:LO"}}))

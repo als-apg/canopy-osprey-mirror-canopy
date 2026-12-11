@@ -193,11 +193,13 @@ class Manifests:
         A run is shared only with callers on the event loop that started it, and
         only while no write has gone through a store since it began: a caller who
         has just written must not be answered from a listing begun before that.
+        A finished run is never shared: it leaves ``_flights`` by a scheduled
+        callback, and a caller can resume and ask again before that callback runs.
         """
         loop = asyncio.get_running_loop()
         key = (name, *(store.writes for store in self._stores))
         flight = self._flights.get(key)
-        if flight is None or flight.get_loop() is not loop:
+        if flight is None or flight.done() or flight.get_loop() is not loop:
             flight = self._flights[key] = loop.run_in_executor(None, call)
             flight.add_done_callback(partial(self._landed, key))
         return await asyncio.shield(flight)
@@ -282,7 +284,12 @@ def open_manifests(settings: Settings) -> Manifests:
     key = (Path(settings.drafts_dir).resolve(), Path(library_dir).resolve() if library_dir is not None else None)
     manifests = _open.get(key)
     if manifests is None:
-        store, library = open_stores(settings.drafts_dir, library_dir, cache_dir=settings.listing_cache_dir)
+        store, library = open_stores(
+            settings.drafts_dir,
+            library_dir,
+            cache_dir=settings.listing_cache_dir,
+            ignored_names=settings.library_ignored_name_set,
+        )
         manifests = _open[key] = Manifests(store, library)
     manifests.max_age = settings.manifest_max_age_s
     return manifests

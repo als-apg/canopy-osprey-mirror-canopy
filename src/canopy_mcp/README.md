@@ -65,7 +65,7 @@ unset.
 | `CANOPY_VIEWS_DIR` | `<CANOPY_DRAFTS_DIR>/views` | Where the saved views are stored. |
 | `CANOPY_COLLECTIONS_DIR` | `<CANOPY_DRAFTS_DIR>/collections` | Where the user's own collections and their selection state are stored. |
 | `CANOPY_FACILITY_COLLECTIONS_DIR` | unset | A read-only directory of facility collections shipped with the deployment. Unset means no facility collections. |
-| `CANOPY_LIBRARY_IGNORED_NAMES` | unset | Names, whitespace-separated and compared case-insensitively, that a library path may not use besides the built-in rules, such as the files a deployment's own build leaves out. The library listing refuses them and so does `request_push`. |
+| `CANOPY_LIBRARY_IGNORED_NAMES` | unset | Names, whitespace-separated and compared case-insensitively, that a library path may not use besides the built-in rules, such as the files a deployment's own build leaves out. The library listing refuses them, and so does `request_push`; the manifest does not list and the server does not serve anything under them. |
 | `CANOPY_CONFIRM_WRITES` | `0` | `1` makes every write the viewer sends ask for one confirmation per click first. A backend whose heartbeat `writes` state is `asked` is asked whatever this says. |
 | `CANOPY_WORKSPACE` | `0` | `1` lets an agent read and change the operator's workspace. Only for one server process serving one operator. See *The workspace* below. |
 | `CANOPY_PV_MODE` | `hare` | `mock` makes the served viewer draw PVs from the mock service instead of the backend. |

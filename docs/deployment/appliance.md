@@ -132,7 +132,7 @@ it.
 | `CANOPY_VIEWS_DIR` | `<CANOPY_DRAFTS_DIR>/views` | Where the saved views are stored. |
 | `CANOPY_COLLECTIONS_DIR` | `<CANOPY_DRAFTS_DIR>/collections` | Where the user's own [collections](../how_to/collections.md) and their selection state are stored. |
 | `CANOPY_FACILITY_COLLECTIONS_DIR` | unset | A read-only directory of facility collections shipped with the deployment. Unset means no facility collections. |
-| `CANOPY_LIBRARY_IGNORED_NAMES` | unset | Names, whitespace-separated and compared case-insensitively, that a library path may not use besides the built-in rules, such as the files the deployment's own build leaves out. The library listing refuses them and so does `request_push`. |
+| `CANOPY_LIBRARY_IGNORED_NAMES` | unset | Names, whitespace-separated and compared case-insensitively, that a library path may not use besides the built-in rules, such as the files the deployment's own build leaves out. The library listing refuses them, and so does `request_push`; the manifest does not list and the server does not serve anything under them. |
 | `CANOPY_AUTHORING` | `1` | `0` takes the authoring tools off the server and leaves the ones that only read. |
 | `CANOPY_WORKSPACE` | `0` | `1` lets an agent read and change the operator's workspace (the viewer's tabs and tiles). Only for one server process serving one operator; see the `canopy_mcp` package README. |
 
