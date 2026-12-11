@@ -672,7 +672,7 @@ def test_a_commit_without_a_reachable_tag_is_refused(world, repo, label, var, wh
     assert f"no tag in {world[repo]} is reachable from {head(world[repo])}" in proc.stderr
     assert f"would make up the {label} version" in proc.stderr
     assert where in proc.stderr
-    assert f"fetch <that repository> tag <tag>" in proc.stderr
+    assert "fetch <that repository> tag <tag>" in proc.stderr
     assert var in proc.stderr
     assert not [c for c in calls(world) if c[0] != "uvx"]  # never a made-up version, never a build
     assert not world["out"].exists()
