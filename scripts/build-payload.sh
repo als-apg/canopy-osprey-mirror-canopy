@@ -11,15 +11,16 @@
 # so nothing is built in a checkout and an uncommitted edit never enters the
 # build. Before anything is built, the fixtures Canopy shares with the runtime
 # and the SDK are compared at the recorded commits (check_shared_fixtures). The
-# runtime and Trace take the SDK from local packs (SDK_PACKS, `pnpm pack` of
-# SDK_SHA), never from a registry; once installed, their lockfiles must resolve
-# one SDK, the packs of the release tagged at SDK_SHA (check_one_sdk), before
-# anything of theirs is built.
+# runtime and Trace take the SDK from packs (SDK_PACKS, `pnpm pack` of SDK_SHA,
+# in a directory or fetched from a release with its SHA512SUMS), never from a
+# registry; once installed, their lockfiles must resolve one SDK, the packs of
+# the release tagged at SDK_SHA (check_one_sdk), before anything of theirs is
+# built.
 #
 # What the payload holds and how a host uses it: docs/deployment/appliance.md.
-# Inputs and checks: --help. Needs git, tar, uv/uvx, pnpm, python3 and
-# sha256sum or shasum. Put the pnpm the commits' packageManager names on PATH: a
-# commit cannot switch it here.
+# Inputs and checks: --help. Needs git, tar, uv/uvx, pnpm, python3, sha256sum or
+# shasum, and curl when SDK_PACKS is a URL. The pnpm on PATH runs, and it must be
+# the version the commits' packageManager names (a commit cannot switch it here).
 set -euo pipefail
 
 PROG=build-payload
@@ -45,7 +46,12 @@ Required inputs (environment):
   SDK_PACKS   directory of the SDK's packs, slaclab-canopy-<package>-<version>.tgz
               (pnpm pack of SDK_SHA; a prerelease such as 0.3.1-als.1 included),
               one per package, one version; the runtime and Trace install them
-              in place of any registry copy
+              in place of any registry copy. Or an https:// (or file://) URL of a
+              release, e.g. https://github.com/<owner>/<repo>/releases/download/<tag>
+              (a .../releases/tag/<tag> page URL is read as that): its SHA512SUMS
+              and every pack it lists are fetched. A SHA512SUMS (lines
+              "<sha512 hex>  <pack>"), required from a release and optional in a
+              directory, must list every pack with its digest, and nothing else
   TRACE       react-trace checkout (required unless --no-trace)
   TRACE_REF   git ref in TRACE to build (required unless --no-trace)
 
@@ -53,16 +59,21 @@ Optional inputs (environment):
   CANOPY_SHA      commit of this checkout to build (default: its HEAD)
   RT_SHA          commit of RT to build (default: its HEAD)
   PYDM_SHA        commit of PYDM to build (default: its HEAD)
-  CANOPY_VERSION  PEP 440 version of canopy (default: setuptools_scm on this checkout,
-                  whose +g<node> must be a prefix of CANOPY_SHA)
-  PYDM_VERSION    PEP 440 version of PyDMConverter (default: setuptools_scm on PYDM,
-                  whose +g<node> must be a prefix of PYDM_SHA)
+  CANOPY_VERSION  PEP 440 version of canopy (default: setuptools_scm at CANOPY_SHA,
+                  in a throwaway clone of this checkout; a tag must be reachable
+                  from CANOPY_SHA: canopy's release tags, v0.0.1 onward, are in
+                  https://github.com/slaclab/canopy)
+  PYDM_VERSION    PEP 440 version of PyDMConverter (default: setuptools_scm at
+                  PYDM_SHA, in a throwaway clone of PYDM; a tag must be reachable
+                  from PYDM_SHA)
   SPEC            staged spec directory (ir/, widgets/, SPEC-SOURCE naming repo and
                   SHA), copied to <out>/spec/ and recorded in STAGED.json as "spec"
                   (the SPEC-SOURCE SHA) and "spec-digest" (a digest of the tree);
                   unset means no spec/ and both recorded as null
 
-pnpm runs as found on PATH, whatever a commit's packageManager names: use that version.
+pnpm runs as found on PATH; a commit's packageManager never switches it. When the
+runtime or Trace commit names pnpm@<version> there, the pnpm on PATH must be that
+version, or the build is refused before any install.
 
 Checks (before anything is built; each refuses the build on a mismatch):
   fixtures    when RT_SHA has apps/viewer/e2e/fixtures/collections/, its
@@ -125,8 +136,20 @@ for var in "${required[@]}"; do
     [ -n "${!var:-}" ] || die "set $var (see --help)"
 done
 dirs=(PYDM RT SDK)
-[ -d "$SDK_PACKS" ] || die "SDK_PACKS=$SDK_PACKS is not a directory"
-SDK_PACKS="$(cd "$SDK_PACKS" && pwd)"
+# A release URL is fetched once the temp root exists (fetch_packs).
+SDK_PACKS_URL=""
+case "$SDK_PACKS" in
+    https://*|file://*)
+        SDK_PACKS_URL="${SDK_PACKS%/}"
+        case "$SDK_PACKS_URL" in */releases/tag/*)
+            SDK_PACKS_URL="${SDK_PACKS_URL%%/releases/tag/*}/releases/download/${SDK_PACKS_URL#*/releases/tag/}" ;;
+        esac
+        ;;
+    *)
+        [ -d "$SDK_PACKS" ] || die "SDK_PACKS=$SDK_PACKS is not a directory or an https:// or file:// URL"
+        SDK_PACKS="$(cd "$SDK_PACKS" && pwd)"
+        ;;
+esac
 [ "$NO_TRACE" = 1 ] || dirs+=(TRACE)
 for var in "${dirs[@]}"; do
     [ -d "${!var}" ] || die "$var=${!var} is not a directory"
@@ -325,33 +348,6 @@ else
     echo "$PROG: vectors absent (neither commit holds $VECTOR_FILES)" >&2
 fi
 
-# PEP 440 versions from the source checkouts (an export has no .git).
-# setuptools_scm describes the checkout's HEAD, not the recorded commit, so a
-# computed version must name the commit that is built: its local `+g<node>`
-# has to be a prefix of that commit's SHA, or the wheel would claim a commit it
-# was not built from. A version passed in explicitly is used as given.
-scm_version() { (cd "$1" && uvx --from setuptools-scm python -m setuptools_scm); }
-NODE_RE='\+g([0-9a-f]+)(\.|$)'
-pick_version() { # <label> <given version> <checkout> <sha> <variable name>; prints the version
-    local version node
-    if [ -n "$2" ]; then
-        echo "$PROG: $1 version $2 (given by $5, used as is)" >&2
-        printf '%s\n' "$2"
-        return
-    fi
-    version="$(scm_version "$3")" || die "setuptools_scm failed in $3 (set $5)"
-    [ -n "$version" ] || die "no $1 version (set $5)"
-    [[ "$version" =~ $NODE_RE ]] \
-        || die "$1 version $version from setuptools_scm has no +g<commit>; it cannot be matched to $4 (set $5)"
-    node="${BASH_REMATCH[1]}"
-    [ "${4#"$node"}" != "$4" ] \
-        || die "$1 version $version from setuptools_scm names +g$node, but the commit built is $4 (set $5, or build the checkout's HEAD)"
-    echo "$PROG: $1 version $version (setuptools_scm, +g$node matches $4)" >&2
-    printf '%s\n' "$version"
-}
-CANOPY_VERSION="$(pick_version canopy "${CANOPY_VERSION:-}" "$ROOT" "$CANOPY_SHA" CANOPY_VERSION)"
-PYDM_VERSION="$(pick_version PyDMConverter "${PYDM_VERSION:-}" "$PYDM" "$PYDM_SHA" PYDM_VERSION)"
-
 # --- detached exports (one temp root, removed on exit) -----------------------
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/canopy-payload.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -359,6 +355,102 @@ WORK="$(cd "$WORK" && pwd -P)"
 EXPORTS="$WORK/exports"
 STAGE="$WORK/payload"
 mkdir -p "$STAGE"
+
+# PEP 440 versions from the source checkouts (an export has no .git).
+# setuptools_scm describes HEAD, so it runs at the recorded commit in a
+# throwaway clone (sharing the checkout's objects, holding its tags), never in
+# the checkout itself. Its version counts from the nearest tag the commit
+# descends from: a commit with no tag in reach, or a shallow checkout, would get
+# a made-up version, so either is refused. The local `+g<node>` must still be a
+# prefix of the commit built. A version passed in explicitly is used as given.
+scm_version() { (cd "$1" && uvx --from setuptools-scm python -m setuptools_scm); }
+NODE_RE='\+g([0-9a-f]+)(\.|$)'
+pick_version() { # <label> <given version> <checkout> <sha> <variable name> <where its tags are>; prints the version
+    local version node at tag
+    if [ -n "$2" ]; then
+        echo "$PROG: $1 version $2 (given by $5, used as is)" >&2
+        printf '%s\n' "$2"
+        return
+    fi
+    [ "$(git -C "$3" rev-parse --is-shallow-repository)" = false ] \
+        || die "$3 is a shallow clone: setuptools_scm cannot count the commits since the $1 tag (fetch with --unshallow, or set $5)"
+    at="$WORK/scm/$1"
+    git clone --quiet --shared --no-checkout "$3" "$at" >&2 \
+        && git -C "$at" -c advice.detachedHead=false checkout --quiet --detach "$4" >&2 \
+        || die "cannot check out $4 of $3 to compute the $1 version (set $5)"
+    tag="$(git -C "$at" describe --tags --abbrev=0 HEAD 2>/dev/null)" \
+        || die "no tag in $3 is reachable from $4, so setuptools_scm would make up the $1 version; fetch the release tag it descends from ($6: git -C $3 fetch <that repository> tag <tag>), or set $5"
+    version="$(scm_version "$at")" || die "setuptools_scm failed at $4 of $3 (set $5)"
+    rm -rf "$at"
+    [ -n "$version" ] || die "no $1 version (set $5)"
+    [[ "$version" =~ $NODE_RE ]] \
+        || die "$1 version $version from setuptools_scm has no +g<commit>; it cannot be matched to $4 (set $5)"
+    node="${BASH_REMATCH[1]}"
+    [ "${4#"$node"}" != "$4" ] \
+        || die "$1 version $version from setuptools_scm names +g$node, but the commit built is $4 (set $5)"
+    echo "$PROG: $1 version $version (setuptools_scm at $4, from tag $tag)" >&2
+    printf '%s\n' "$version"
+}
+CANOPY_VERSION="$(pick_version canopy "${CANOPY_VERSION:-}" "$ROOT" "$CANOPY_SHA" CANOPY_VERSION \
+    "canopy's are v0.0.1 onward in https://github.com/slaclab/canopy")"
+PYDM_VERSION="$(pick_version PyDMConverter "${PYDM_VERSION:-}" "$PYDM" "$PYDM_SHA" PYDM_VERSION \
+    "PyDMConverter's are v1.0.0 onward in https://github.com/slaclab/pydm-converter-tool")"
+
+# --- SDK packs: a release's are fetched, a SHA512SUMS is checked -------------
+# SHA512SUMS lines are "<sha512 hex>  <pack>" (sha512sum's form; " *" also read).
+# With "list", prints the packs it names; otherwise every pack in <dir> must be
+# listed with its digest, and every listed pack must be in <dir>.
+check_sums() { # <dir> [list]
+    python3 -I -c '
+import hashlib, os, re, sys
+directory, mode = sys.argv[1], sys.argv[2]
+PACK = r"slaclab-canopy-[a-z]+(?:-[a-z]+)*-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\.tgz"
+def refuse(message):
+    sys.exit(f"build-payload: {message}")
+sums = {}
+with open(os.path.join(directory, "SHA512SUMS"), encoding="utf-8") as f:
+    for number, line in enumerate(f, 1):
+        if not line.strip():
+            continue
+        entry = re.fullmatch(rf"([0-9a-f]{{128}}) [ *]({PACK})", line.rstrip("\n"))
+        if not entry:
+            refuse(f"SHA512SUMS line {number} is not \"<sha512 hex>  slaclab-canopy-<package>-<version>.tgz\": {line.strip()}")
+        sums[entry.group(2)] = entry.group(1)
+if not sums:
+    refuse("SHA512SUMS lists no slaclab-canopy-*.tgz pack")
+if mode == "list":
+    print("\n".join(sorted(sums)))
+    sys.exit()
+held = sorted(name for name in os.listdir(directory) if re.fullmatch(PACK, name))
+for name in held:
+    if name not in sums:
+        refuse(f"pack {name} is not listed in SHA512SUMS")
+    with open(os.path.join(directory, name), "rb") as f:
+        if hashlib.sha512(f.read()).hexdigest() != sums[name]:
+            refuse(f"pack {name} does not match its SHA512SUMS digest")
+for name in sorted(set(sums) - set(held)):
+    refuse(f"SHA512SUMS lists {name}, which is not among the packs")
+' "$1" "${2:-verify}"
+}
+fetch() { curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$2" "$1"; }
+fetch_packs() { # <release url> <dir>
+    local names name
+    mkdir -p "$2"
+    fetch "$1/SHA512SUMS" "$2/SHA512SUMS" || die "cannot fetch $1/SHA512SUMS (SDK_PACKS names a release, which must hold one)"
+    names="$(check_sums "$2" list)" || exit 1
+    for name in $names; do
+        fetch "$1/$name" "$2/$name" || die "cannot fetch $1/$name, listed in its SHA512SUMS"
+    done
+}
+if [ -n "$SDK_PACKS_URL" ]; then
+    SDK_PACKS="$WORK/packs"
+    fetch_packs "$SDK_PACKS_URL" "$SDK_PACKS"
+    echo "$PROG: packs   fetched from $SDK_PACKS_URL" >&2
+fi
+if [ -e "$SDK_PACKS/SHA512SUMS" ]; then
+    check_sums "$SDK_PACKS" || exit 1
+    echo "$PROG: packs   match their SHA512SUMS" >&2
+fi
 
 export_repo() { # <checkout> <sha> <repo dir name>; prints the export's path
     local dest="$EXPORTS/$3"
@@ -574,11 +666,13 @@ ls "$STAGE"/canopy-*.whl >/dev/null 2>&1 || die "no canopy wheel was built"
 # The install reads an empty .npmrc written here (a commit's own .npmrc never
 # applies), runs no package scripts or pnpmfile, and no commit picks the pnpm
 # that runs. Every @slaclab/canopy-* package is overridden by its pack, so the
-# lockfile is re-resolved (not frozen) and checked right after (check_one_sdk).
+# lockfile is re-resolved (not frozen) and checked right after (check_one_sdk);
+# a pack is no registry release, so registry release-age policies skip it.
 js() { env -u TRACE HUSKY=0 pnpm_config_manage_package_manager_versions=false "$@"; }
 js_install() { # in an export's directory, in a subshell
     rm -f .npmrc
     : > .npmrc
+    local names=()
     {
         echo
         echo "overrides:"
@@ -587,12 +681,35 @@ js_install() { # in an export's directory, in a subshell
             name="$(basename "$pack")"
             name="${name#slaclab-}"
             name="${name%%-[0-9]*.tgz}"
+            names+=("$name")
             echo "  '@slaclab/$name': file:$pack"
+        done
+        echo
+        echo "minimumReleaseAgeExclude:"
+        for name in "${names[@]}"; do
+            echo "  - '@slaclab/$name'"
         done
     } >> pnpm-workspace.yaml
     js pnpm install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile
 }
 ls "$SDK_PACKS"/slaclab-canopy-*.tgz >/dev/null 2>&1 || die "SDK_PACKS=$SDK_PACKS holds no slaclab-canopy-*.tgz pack"
+PNPM_VERSION="$(cd "$RT_SRC" && js pnpm --version)" || die "pnpm --version failed"
+pnpm_named() { # <export>: the version its packageManager names for pnpm, or nothing
+    python3 -I -c '
+import json, sys
+manager = json.load(open(sys.argv[1], encoding="utf-8")).get("packageManager") or ""
+print(manager[len("pnpm@"):].split("+")[0] if manager.startswith("pnpm@") else "")
+' "$1/package.json"
+}
+check_pnpm() { # <label> <export>
+    local named
+    named="$(pnpm_named "$2")" || die "cannot read packageManager in the $1 export"
+    [ -z "$named" ] || [ "$named" = "$PNPM_VERSION" ] \
+        || die "pnpm $PNPM_VERSION is on PATH, but the $1 names pnpm@$named in packageManager; put pnpm $named first on PATH"
+}
+check_pnpm "runtime (RT_SHA=$RT_SHA)" "$RT_SRC"
+[ "$NO_TRACE" = 1 ] || check_pnpm "Trace (TRACE_SHA=$TRACE_SHA)" "$TRACE_SRC"
+echo "$PROG: pnpm    $PNPM_VERSION" >&2
 (cd "$RT_SRC" && js_install) \
     || die "installing the runtime export of $RT_SHA failed (pnpm install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile)"
 if [ "$NO_TRACE" = 0 ]; then
@@ -620,9 +737,33 @@ cp -R "$VIEWER_DIST" "$STAGE/viewer"
 
 # --- trace -----------------------------------------------------------------------
 if [ "$NO_TRACE" = 0 ]; then
-    (cd "$TRACE_SRC" && js pnpm exec tsc -b && js pnpm exec vite build --base=./) \
+    # canopy serves Trace at {prefix}/trace/, one directory below the modules
+    # its requests go to ({prefix}/mole, /hare, /vole, /elog, /channels).
+    # VITE_CANOPY_BASE_PATH=.. tells Trace to send them to the parent directory
+    # of its page; unset, it sends them to the site root, where they 404.
+    # canopy relays no Magpie, so VITE_CANOPY_CONFIG_STORE=off: Trace asks for
+    # no site settings document (its defaults come from trace/config.json),
+    # hides its Config store action and ignores a ?config= link.
+    (cd "$TRACE_SRC" && js pnpm exec tsc -b \
+        && VITE_CANOPY_BASE_PATH=.. VITE_CANOPY_CONFIG_STORE=off js pnpm exec vite build --base=./) \
         || die "building the Trace export of $TRACE_SHA failed"
     [ -s "$TRACE_SRC/dist/index.html" ] || die "trace dist missing (dist/index.html)"
+    # Vite inlines the base path as the first argument of the connection's
+    # baseUrl getter; every copy in the dist must be the '..' set above, so a
+    # Trace that would call the site root is never shipped. A changed bundle
+    # shape finds no getter and fails here too, rather than passing unchecked.
+    python3 -I -c '
+import pathlib, re, sys
+getter = re.compile(r"get baseUrl\(\)\{return [\w$]+\(([^,()]+),")
+found = [m.group(1) for js in sorted(pathlib.Path(sys.argv[1]).rglob("*.js"))
+         for m in getter.finditer(js.read_text(encoding="utf-8"))]
+if not found:
+    sys.exit("no canopy connection baseUrl getter in the Trace dist; cannot check where it sends requests")
+wrong = sorted({a for a in found if a not in ("`..`", "\"..\"", "'"'"'..'"'"'")})
+if wrong:
+    sys.exit("the Trace dist takes its base path from " + ", ".join(wrong) + ", not .. (void 0 is unset: the site root)")
+' "$TRACE_SRC/dist" \
+        || die "the Trace build of $TRACE_SHA would call the site root instead of {prefix}/ (VITE_CANOPY_BASE_PATH)"
     # Trace's own `build` script ends with this check; the steps above replace
     # that script, so the check is run here, on the dist that is shipped.
     (cd "$TRACE_SRC" && js pnpm run check-dist) \
