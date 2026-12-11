@@ -144,8 +144,12 @@ case "$*" in
         ;;
     "exec tsc -b") ;;
     "exec vite build --base=./")
-        mkdir -p dist
+        mkdir -p dist/assets
         cat marker.txt > dist/index.html
+        printf 'BASE=%s STORE=%s\n' "${VITE_CANOPY_BASE_PATH:-unset}" "${VITE_CANOPY_CONFIG_STORE:-unset}" >> "$STUB_LOG.vite"
+        # Vite inlines VITE_CANOPY_BASE_PATH as the connection getter's first argument.
+        if [ -n "${VITE_CANOPY_BASE_PATH+set}" ]; then base="\"$VITE_CANOPY_BASE_PATH\""; else base="void 0"; fi
+        printf 'const c={get baseUrl(){return u(%s,document.baseURI)}};\n' "$base" > dist/assets/index.js
         ;;
     "run check-dist")
         [ -z "${STUB_FAIL_CHECK_DIST:-}" ] || exit 1
@@ -461,6 +465,12 @@ def test_trace_is_built_with_its_own_build_steps(world):
     ]
 
 
+def test_trace_is_built_for_the_prefix_without_a_config_store(world):
+    """Trace calls the modules beside its page and, with no Magpie behind FRONT, no config store."""
+    ok(build(world))
+    assert Path(f"{world['log']}.vite").read_text().splitlines() == ["BASE=.. STORE=off"]
+
+
 def test_pnpm_never_sees_trace_and_husky_is_off(world):
     ok(build(world))
     notes = {note for tool, _, _, note in calls(world) if tool == "pnpm"}
@@ -662,7 +672,7 @@ def test_a_commit_without_a_reachable_tag_is_refused(world, repo, label, var, wh
     assert f"no tag in {world[repo]} is reachable from {head(world[repo])}" in proc.stderr
     assert f"would make up the {label} version" in proc.stderr
     assert where in proc.stderr
-    assert f"fetch <that repository> tag <tag>" in proc.stderr
+    assert "fetch <that repository> tag <tag>" in proc.stderr
     assert var in proc.stderr
     assert not [c for c in calls(world) if c[0] != "uvx"]  # never a made-up version, never a build
     assert not world["out"].exists()
