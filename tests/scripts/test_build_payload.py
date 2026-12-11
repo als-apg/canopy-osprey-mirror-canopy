@@ -116,8 +116,8 @@ cat marker.txt > "$out/$name-$version-py3-none-any.whl"
 ls > "$out/$name.files"
 """
 
-# Like setuptools_scm, the version names the checkout's HEAD as ``+g<7 hex>``;
-# STUB_SCM_VERSION replaces it outright.
+# Like setuptools_scm, the version names the HEAD of the directory it runs in as
+# ``+g<7 hex>``; STUB_SCM_VERSION replaces it outright.
 UVX_STUB = r"""#!/bin/sh
 printf 'uvx\t%s\t%s\tTOKEN=%s\n' "$PWD" "$*" "${NODE_AUTH_TOKEN:+set}" >> "$STUB_LOG"
 [ -z "${STUB_SCM_VERSION:-}" ] || { echo "$STUB_SCM_VERSION"; exit 0; }
@@ -125,7 +125,9 @@ node="$(git rev-parse HEAD | cut -c1-7)"
 if grep -q PyDMConverter pyproject.toml; then echo "4.5.6+g$node"; else echo "1.2.3.dev4+g$node"; fi
 """
 
+# ``pnpm --version`` answers STUB_PNPM_VERSION (default 11.1.1) and is not logged.
 PNPM_STUB = r"""#!/bin/sh
+[ "$*" != "--version" ] || { echo "${STUB_PNPM_VERSION:-11.1.1}"; exit 0; }
 printf 'pnpm\t%s\t%s\tTRACE=%s HUSKY=%s PM=%s TOKEN=%s\n' "$PWD" "$*" "${TRACE:-unset}" "${HUSKY:-unset}" "${pnpm_config_manage_package_manager_versions:-unset}" "${NODE_AUTH_TOKEN:+set}" >> "$STUB_LOG"
 case "$*" in
     "install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile")
@@ -142,8 +144,12 @@ case "$*" in
         ;;
     "exec tsc -b") ;;
     "exec vite build --base=./")
-        mkdir -p dist
+        mkdir -p dist/assets
         cat marker.txt > dist/index.html
+        printf 'BASE=%s STORE=%s\n' "${VITE_CANOPY_BASE_PATH:-unset}" "${VITE_CANOPY_CONFIG_STORE:-unset}" >> "$STUB_LOG.vite"
+        # Vite inlines VITE_CANOPY_BASE_PATH as the connection getter's first argument.
+        if [ -n "${VITE_CANOPY_BASE_PATH+set}" ]; then base="\"$VITE_CANOPY_BASE_PATH\""; else base="void 0"; fi
+        printf 'const c={get baseUrl(){return u(%s,document.baseURI)}};\n' "$base" > dist/assets/index.js
         ;;
     "run check-dist")
         [ -z "${STUB_FAIL_CHECK_DIST:-}" ] || exit 1
@@ -240,6 +246,9 @@ def world(tmp_path: Path) -> dict:
     commit(canopy, {"marker.txt": "canopy v2\n"}, "two")
 
     pydm = make_repo(src / "pydm-converter-tool", {"pyproject.toml": "[project]\nname='PyDMConverter'\n"})
+    # A version is computed only from a commit a tag is reachable from.
+    git(canopy, "tag", "v1.2.2", "HEAD~1")
+    git(pydm, "tag", "v4.5.5", "HEAD~1")
     sdk = make_repo(
         src / "canopy-sdk-js",
         {
@@ -400,7 +409,7 @@ def test_recorded_shas_are_built_instead_of_head(world):
         "SDK_SHA": first(world["sdk"]),
         "PYDM_SHA": first(world["pydm"]),
     }
-    # A computed version would name HEAD, not the recorded commit; given versions are used as is.
+    # Given versions are used as is, whichever commit is built.
     versions = {"CANOPY_VERSION": "1.2.2", "PYDM_VERSION": "4.5.5"}
     ok(build(world, **shas, **versions, TRACE_REF="feature"))
     out = world["out"]
@@ -456,6 +465,12 @@ def test_trace_is_built_with_its_own_build_steps(world):
     ]
 
 
+def test_trace_is_built_for_the_prefix_without_a_config_store(world):
+    """Trace calls the modules beside its page and, with no Magpie behind FRONT, no config store."""
+    ok(build(world))
+    assert Path(f"{world['log']}.vite").read_text().splitlines() == ["BASE=.. STORE=off"]
+
+
 def test_pnpm_never_sees_trace_and_husky_is_off(world):
     ok(build(world))
     notes = {note for tool, _, _, note in calls(world) if tool == "pnpm"}
@@ -499,7 +514,9 @@ def test_temp_root_is_removed(world):
 def test_versions_come_from_the_source_checkouts_and_are_pretended(world):
     ok(build(world))
     scm = [(cwd, argv) for tool, cwd, argv, _ in calls(world) if tool == "uvx"]
-    assert [cwd for cwd, _ in scm] == [world["canopy"].resolve(), world["pydm"]]
+    # Each runs in a throwaway clone under the one temp root, never in the checkout.
+    assert [cwd.name for cwd, _ in scm] == ["canopy", "PyDMConverter"]
+    assert all(world["scratch"].resolve() in cwd.parents for cwd, _ in scm)
     assert all("setuptools_scm" in argv for _, argv in scm)
     # The uv stub names each wheel after the pretended version it was handed.
     names = sorted(p.name for p in world["out"].glob("*.whl"))
@@ -613,14 +630,92 @@ def test_a_trace_dist_failing_check_dist_leaves_no_payload(world):
     assert not world["out"].exists() or list(world["out"].iterdir()) == []
 
 
+def test_versions_are_computed_at_the_recorded_shas_not_head(world):
+    canopy, pydm = first(world["canopy"]), first(world["pydm"])
+    before = {r: (git(r, "rev-parse", "HEAD"), git(r, "for-each-ref"), git(r, "worktree", "list", "--porcelain"))
+              for r in (world["canopy"], world["pydm"])}  # fmt: skip
+    proc = build(world, CANOPY_SHA=canopy, PYDM_SHA=pydm)
+    ok(proc)
+    s = staged(world)
+    assert (s["canopy_version"], s["pydm_version"]) == (f"1.2.3.dev4+g{canopy[:7]}", f"4.5.6+g{pydm[:7]}")
+    assert f"canopy version 1.2.3.dev4+g{canopy[:7]} (setuptools_scm at {canopy}, from tag v1.2.2)" in proc.stderr
+    assert (world["out"] / f"canopy-1.2.3.dev4+g{canopy[:7]}-py3-none-any.whl").read_text() == "canopy v1\n"
+    # The checkouts keep their HEAD, refs and worktrees: the clone is thrown away with the temp root.
+    after = {r: (git(r, "rev-parse", "HEAD"), git(r, "for-each-ref"), git(r, "worktree", "list", "--porcelain"))
+             for r in (world["canopy"], world["pydm"])}  # fmt: skip
+    assert after == before
+    assert list(world["scratch"].iterdir()) == []
+
+
 def test_refuses_scm_version_not_matching_staged_sha(world):
     recorded = first(world["canopy"])
-    proc = build(world, CANOPY_SHA=recorded)
+    proc = build(world, CANOPY_SHA=recorded, STUB_SCM_VERSION=f"1.2.3.dev4+g{head(world['canopy'])[:7]}")
     assert proc.returncode != 0
     assert f"+g{head(world['canopy'])[:7]}" in proc.stderr
     assert recorded in proc.stderr
     assert "CANOPY_VERSION" in proc.stderr
     assert [c[0] for c in calls(world)] == ["uvx"]  # refused before any export is built
+    assert not world["out"].exists()
+
+
+@pytest.mark.parametrize(
+    ("repo", "label", "var", "where"),
+    [
+        ("canopy", "canopy", "CANOPY_VERSION", "v0.0.1 onward in https://github.com/slaclab/canopy"),
+        ("pydm", "PyDMConverter", "PYDM_VERSION", "https://github.com/slaclab/pydm-converter-tool"),
+    ],
+)
+def test_a_commit_without_a_reachable_tag_is_refused(world, repo, label, var, where):
+    git(world[repo], "tag", "-d", "v1.2.2" if repo == "canopy" else "v4.5.5")
+    proc = build(world)
+    assert proc.returncode != 0
+    assert f"no tag in {world[repo]} is reachable from {head(world[repo])}" in proc.stderr
+    assert f"would make up the {label} version" in proc.stderr
+    assert where in proc.stderr
+    assert "fetch <that repository> tag <tag>" in proc.stderr
+    assert var in proc.stderr
+    assert not [c for c in calls(world) if c[0] != "uvx"]  # never a made-up version, never a build
+    assert not world["out"].exists()
+    assert list(world["scratch"].iterdir()) == []
+
+
+def test_a_tag_only_after_the_recorded_commit_is_refused(world):
+    git(world["canopy"], "tag", "-d", "v1.2.2")
+    git(world["canopy"], "tag", "v1.2.3", "HEAD")
+    proc = build(world, CANOPY_SHA=first(world["canopy"]))
+    assert proc.returncode != 0
+    assert "no tag in" in proc.stderr
+    assert not world["out"].exists()
+
+
+def test_a_given_version_needs_no_tag_and_wins_over_the_computed_one(world):
+    git(world["canopy"], "tag", "-d", "v1.2.2")
+    git(world["pydm"], "tag", "-d", "v4.5.5")
+    proc = build(world, CANOPY_SHA=first(world["canopy"]), CANOPY_VERSION="9.9.9", PYDM_VERSION="8.8.8",
+                 STUB_SCM_VERSION="0.1.dev1+gdeadbee")  # fmt: skip
+    ok(proc)
+    assert not [c for c in calls(world) if c[0] == "uvx"]
+    assert (staged(world)["canopy_version"], staged(world)["pydm_version"]) == ("9.9.9", "8.8.8")
+
+
+def test_one_given_version_leaves_the_other_computed(world):
+    proc = build(world, PYDM_VERSION="8.8.8")
+    ok(proc)
+    assert [cwd.name for tool, cwd, _, _ in calls(world) if tool == "uvx"] == ["canopy"]
+    assert (staged(world)["canopy_version"], staged(world)["pydm_version"]) == (canopy_version(world), "8.8.8")
+
+
+def test_a_shallow_checkout_is_refused(world, tmp_path):
+    shallow = tmp_path / "shallow" / "canopy"
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{world['canopy']}", str(shallow))
+    shutil.copy2(world["canopy"] / "scripts" / "build-payload.sh", shallow / "scripts" / "build-payload.sh")
+    argv = ["bash", str(shallow / "scripts" / "build-payload.sh"), str(world["out"])]
+    env = {**world["env"], "SDK_SHA": head(world["sdk"])}
+    git(world["sdk"], "tag", "-f", f"v{SDK_VERSION}", "HEAD")
+    proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode != 0
+    assert "is a shallow clone" in proc.stderr
+    assert "CANOPY_VERSION" in proc.stderr
     assert not world["out"].exists()
 
 
@@ -1518,3 +1613,121 @@ def test_help_names_the_one_sdk_check(world):
     assert "sdk_packages" in proc.stdout
     assert "no default" in proc.stdout
     assert "vendor/canopy-sdk-js" not in proc.stdout
+
+
+# --- SDK packs from a release ---------------------------------------------------------
+
+
+def sha512sums(packs: Path) -> str:
+    return "".join(
+        f"{hashlib.sha512(pack.read_bytes()).hexdigest()}  {pack.name}\n" for pack in sorted(packs.glob("*.tgz"))
+    )
+
+
+def release(world: dict, tmp_path: Path, tag: str = "v1") -> Path:
+    """The packs and their SHA512SUMS laid out as a GitHub release's downloads."""
+    downloads = tmp_path / "release" / "releases" / "download" / tag
+    shutil.copytree(world["packs"], downloads)
+    (downloads / "SHA512SUMS").write_text(sha512sums(downloads))
+    return downloads
+
+
+def refused_before_any_tool(world: dict, proc, fragment: str) -> None:
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert fragment in proc.stderr, proc.stderr
+    assert not [c for c in calls(world) if c[0] == "pnpm"]
+    assert not (world["out"] / "STAGED.json").exists()
+
+
+@pytest.mark.parametrize("page", ["download", "tag"])
+def test_packs_are_fetched_from_a_release_url(world, tmp_path, page):
+    downloads = release(world, tmp_path)
+    ok(build(world, SDK_PACKS=f"file://{downloads.parent.parent}/{page}/v1/"))
+    assert staged(world)["sdk_packages"]["runtime"]["@slaclab/canopy-client"] == resolved_entry("client")
+    written = Path(f"{world['log']}.workspace").read_text()
+    assert str(world["packs"]) not in written
+    assert written.count(f"/packs/slaclab-canopy-client-{SDK_VERSION}.tgz\n") == 2
+
+
+def test_a_release_without_sha512sums_is_refused(world, tmp_path):
+    downloads = release(world, tmp_path)
+    (downloads / "SHA512SUMS").unlink()
+    refused_before_any_tool(world, build(world, SDK_PACKS=f"file://{downloads}"), "SHA512SUMS")
+
+
+def test_a_release_pack_not_matching_its_digest_is_refused(world, tmp_path):
+    downloads = release(world, tmp_path)
+    (downloads / f"slaclab-canopy-shell-{SDK_VERSION}.tgz").write_bytes(b"swapped\n")
+    proc = build(world, SDK_PACKS=f"file://{downloads}")
+    refused_before_any_tool(world, proc, f"slaclab-canopy-shell-{SDK_VERSION}.tgz does not match its SHA512SUMS digest")
+
+
+def test_a_release_listing_a_missing_pack_is_refused(world, tmp_path):
+    downloads = release(world, tmp_path)
+    (downloads / f"slaclab-canopy-vite-{SDK_VERSION}.tgz").unlink()
+    proc = build(world, SDK_PACKS=f"file://{downloads}")
+    refused_before_any_tool(world, proc, f"cannot fetch file://{downloads}/slaclab-canopy-vite-{SDK_VERSION}.tgz")
+
+
+@pytest.mark.parametrize("name", ["../slaclab-canopy-client-0.3.1.tgz", "SHA512SUMS", "README.md"])
+def test_a_sha512sums_line_naming_anything_but_a_pack_is_refused(world, tmp_path, name):
+    downloads = release(world, tmp_path)
+    with (downloads / "SHA512SUMS").open("a") as f:
+        f.write(f"{'0' * 128}  {name}\n")
+    refused_before_any_tool(world, build(world, SDK_PACKS=f"file://{downloads}"), "SHA512SUMS line 7 is not")
+
+
+def test_a_pack_directory_with_sha512sums_is_checked(world):
+    (world["packs"] / "SHA512SUMS").write_text(sha512sums(world["packs"]))
+    ok(build(world))
+    (world["packs"] / f"slaclab-canopy-react-{SDK_VERSION}.tgz").write_bytes(b"swapped\n")
+    shutil.rmtree(world["out"])
+    world["log"].unlink()
+    refused_before_any_tool(world, build(world), "does not match its SHA512SUMS digest")
+
+
+def test_a_pack_directory_with_a_pack_its_sha512sums_omits_is_refused(world):
+    (world["packs"] / "SHA512SUMS").write_text(sha512sums(world["packs"]).split("\n", 1)[1])
+    refused_before_any_tool(world, build(world), "is not listed in SHA512SUMS")
+
+
+def test_sdk_packs_neither_a_directory_nor_a_url_is_refused(world):
+    proc = build(world, SDK_PACKS="http://example.invalid/packs")
+    assert proc.returncode != 0
+    assert "is not a directory or an https:// or file:// URL" in proc.stderr
+    assert calls(world) == []
+
+
+def test_each_install_exempts_the_packs_from_release_age_policies(world):
+    ok(build(world))
+    written = Path(f"{world['log']}.workspace").read_text()
+    exempt = "minimumReleaseAgeExclude:\n" + "".join(f"  - '@slaclab/canopy-{p}'\n" for p in PACKAGES)
+    assert written.count(exempt) == 2
+
+
+# --- the pnpm that runs ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("repo,label", [("rt", "runtime"), ("trace", "Trace")])
+def test_a_pnpm_other_than_the_package_manager_named_is_refused(world, repo, label):
+    commit(world[repo], {"package.json": '{"packageManager": "pnpm@11.1.1"}\n'}, "pin pnpm")
+    proc = build(world, STUB_PNPM_VERSION="12.5.1")
+    assert proc.returncode != 0
+    assert f"pnpm 12.5.1 is on PATH, but the {label} (" in proc.stderr
+    assert "names pnpm@11.1.1 in packageManager" in proc.stderr
+    assert not [c for c in calls(world) if c[0] == "pnpm"]
+
+
+def test_the_package_manager_named_with_its_hash_passes(world):
+    for repo in ("rt", "trace"):
+        commit(world[repo], {"package.json": '{"packageManager": "pnpm@11.1.1+sha512.abc"}\n'}, "pin pnpm")
+    proc = build(world)
+    ok(proc)
+    assert "pnpm    11.1.1" in proc.stderr
+
+
+def test_help_says_which_pnpm_runs(world):
+    proc = build(world, "--help", out=False)
+    ok(proc)
+    assert "pnpm runs as found on PATH" in proc.stdout
+    assert "releases/download/<tag>" in proc.stdout
