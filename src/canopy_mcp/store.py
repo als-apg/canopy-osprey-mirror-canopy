@@ -395,6 +395,12 @@ def is_channel_index(parts: Sequence[str]) -> bool:
     return len(parts) == 3 and parts[0] == "screens" and parts[2] == CHANNEL_INDEX_FILE
 
 
+def _served_type(name: str) -> str:
+    """The type a served file name says it is: the screen suffix, else its own suffix, lower case."""
+    folded = name.lower()
+    return SCREEN_SUFFIX if folded.endswith(SCREEN_SUFFIX) else Path(folded).suffix
+
+
 def is_ignored_name(segment: str, ignored_names: Iterable[str] = ()) -> bool:
     """Whether a file or directory called ``segment`` is one a copy of the library leaves out.
 
@@ -1085,7 +1091,10 @@ class DraftStore:
         the listing lists). Anything that could leave the root -- ``..`` in any
         encoding, absolute paths, backslashes, NUL -- is refused, and so is a
         reserved first id segment under ``screens/``. Every rule applies to the
-        decoded path.
+        decoded path. A link (a personal store follows those inside ``screens/``)
+        is served only when it resolves to a file of the type its own name says:
+        the route takes the media type and the image headers from the resolved
+        file, so ``a.png -> b.screen.json`` would otherwise be served as a screen.
         """
         decoded = fully_unquoted(relpath)  # undo nested percent-encoding (%252e -> %2e -> .)
         if decoded is None:
@@ -1104,7 +1113,8 @@ class DraftStore:
         name = parts[-1].lower()
         if not (name.endswith(SCREEN_SUFFIX) or Path(name).suffix in IMAGE_SUFFIXES):
             return None
-        return self._admitted(parts)
+        target = self._admitted(parts)
+        return target if target is not None and _served_type(target.name) == _served_type(name) else None
 
     def list(self) -> list[str]:
         """Every stored draft id, sorted.
