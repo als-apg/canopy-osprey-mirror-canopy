@@ -30,8 +30,10 @@ store takes `fcntl` file locks.
 
 A browser never talks to DATA. The viewer that FRONT serves reads live values
 through FRONT's relays (`WS /hare/v1/ws/pvs`, `WS /formula-engine/v1/ws/formulas`,
-`GET /mole/v1/...`), and FRONT adds the read key on the way upstream, so the
-key never reaches the browser.
+`GET /mole/v1/...`, and for Trace's backfill `GET /vole/v1/pvs/...` and
+`POST /vole/v1/pvs/subscribe`), and FRONT adds the read key on the way
+upstream, so the key never reaches the browser. The Vole relays answer only
+when DATA mounts Vole and the read key covers it.
 
 ## The payload
 
