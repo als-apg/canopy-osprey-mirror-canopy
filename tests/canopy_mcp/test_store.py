@@ -394,6 +394,36 @@ async def test_resolve_static_refuses_symlink_escape(store, tmp_path):
     assert store.resolve_static("screens/link.png") is None
 
 
+async def test_resolve_static_serves_nothing_outside_screens(store):
+    await store.write("a", _doc(), None)
+    (store.root / "views").mkdir()
+    (store.root / "views" / "x.png").write_bytes(b"\x89PNG")
+    (store.root / "views" / "y.screen.json").write_text("{}")
+    assert store.resolve_static("views/x.png") is None
+    assert store.resolve_static("views/y.screen.json") is None
+
+
+async def test_resolve_static_refuses_a_dot_folder(store):
+    await store.write("a", _doc(), None)
+    (store.screens / ".hid").mkdir()
+    (store.screens / ".hid" / "x.png").write_bytes(b"\x89PNG")
+    (store.screens / ".hid" / "y.screen.json").write_text("{}")
+    assert store.resolve_static("screens/.hid/x.png") is None
+    assert store.resolve_static("screens/.hid/y.screen.json") is None
+
+
+async def test_resolve_static_refuses_a_link_out_of_screens(store):
+    await store.write("a", _doc(), None)
+    (store.root / "views").mkdir()
+    (store.root / "views" / "y.png").write_bytes(b"\x89PNG")
+    (store.screens / "b").mkdir()
+    (store.screens / "b" / "x.png").symlink_to(store.root / "views" / "y.png")
+    (store.screens / "real.png").write_bytes(b"\x89PNG")
+    (store.screens / "b" / "z.png").symlink_to(store.screens / "real.png")
+    assert store.resolve_static("screens/b/x.png") is None
+    assert store.resolve_static("screens/b/z.png") is not None  # a link inside screens/ stays served
+
+
 # --- write_asset: the single enforcement point for images copied into the store ---
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
@@ -421,6 +451,8 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
         "./x.png",
         "a/x.txt",
         "a/x",
+        ".hid/x.png",
+        "a/.x.png",
     ],
 )
 async def test_write_asset_invalid_ref(store, relpath) -> None:

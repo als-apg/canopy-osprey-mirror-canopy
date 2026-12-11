@@ -293,6 +293,12 @@ def test_an_empty_default_passed_down_still_flags(tmp_path):
     assert [(r["pvResolved"], r["unresolvedMacro"]) for r in rows] == [(":SP", True)]
 
 
+def test_a_hover_line_on_a_write_capable_widget_is_no_write_binding(tmp_path):
+    # The hover label reads its lines only while it shows; the button writes its own channel.
+    rows = _rows(tmp_path, _w("b", "pv-button", pv="DEV:1:SP", hoverLabelLines=[{"pv": "DEV:1:Current"}]))
+    assert [r["pvResolved"] for r in rows] == ["DEV:1:SP"]
+
+
 # --- holes the listing must not have ----------------------------------------------
 
 

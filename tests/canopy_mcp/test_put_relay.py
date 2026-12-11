@@ -124,8 +124,13 @@ def _assert_row(response: httpx.Response, row: str, status: int | None = None) -
 # --- route table -----------------------------------------------------------------
 
 MUTATING = {"PUT", "POST", "DELETE", "PATCH"}
-# POSTs that only compute: the Formula Engine serves both under read access, so they are not write paths.
-READ_ONLY_POSTS = {("POST", "/formula-engine/v1/validate"), ("POST", "/formula-engine/v1/evaluate")}
+# POSTs served under read access, so not write paths: the Formula Engine's two only
+# compute, and Vole's subscribe only makes DATA buffer a PV's live values.
+READ_ONLY_POSTS = {
+    ("POST", "/formula-engine/v1/validate"),
+    ("POST", "/formula-engine/v1/evaluate"),
+    ("POST", "/vole/v1/pvs/subscribe"),
+}
 
 
 # Endpoints that answer on their own and send nothing upstream.
@@ -144,7 +149,7 @@ def _forwarded_mutating_pairs(settings: Settings) -> set[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("put_relay", [True, False])
-def test_the_read_only_formula_engine_posts_are_forwarded_either_way(tmp_path: Path, put_relay: bool) -> None:
+def test_the_read_only_posts_are_forwarded_either_way(tmp_path: Path, put_relay: bool) -> None:
     pairs = _forwarded_mutating_pairs(_settings(tmp_path, put_relay=put_relay))
     assert pairs & READ_ONLY_POSTS == READ_ONLY_POSTS
 

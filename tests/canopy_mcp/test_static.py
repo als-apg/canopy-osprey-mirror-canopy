@@ -119,3 +119,28 @@ def test_absent_or_malformed_prefix_emits_nothing(host_client: TestClient, path:
     assert "data-canopy-host" not in r.text
     assert "evil" not in r.text
     assert '<base href="/">' in r.text
+
+
+@pytest.mark.parametrize(
+    ("link", "target"),
+    [("a.png", "b.screen.json"), ("c.screen.json", "icon.svg"), ("d.png", "icon.svg")],
+)
+def test_a_link_to_a_file_of_another_type_is_not_served(client: TestClient, tmp_path: Path, link: str, target: str):
+    screens = tmp_path / "drafts" / "screens" / "xfer"
+    (screens / "b.screen.json").write_text("{}")
+    (screens / link).symlink_to(screens / target)
+    assert client.get(f"/drafts/screens/xfer/{link}").status_code == 404
+
+
+def test_a_link_to_a_file_of_its_own_type_is_served_as_that_type(client: TestClient, tmp_path: Path):
+    screens = tmp_path / "drafts" / "screens" / "xfer"
+    (screens / "alias.svg").symlink_to(screens / "icon.svg")
+    (screens / "alias.screen.json").symlink_to(screens / "view.screen.json")
+    image = client.get("/drafts/screens/xfer/alias.svg")
+    assert image.status_code == 200
+    assert image.headers["content-type"].startswith("image/svg+xml")
+    assert image.headers["content-security-policy"] == CSP
+    screen = client.get("/drafts/screens/xfer/alias.screen.json")
+    assert screen.status_code == 200
+    assert screen.headers["content-type"].startswith("application/json")
+    assert "content-security-policy" not in screen.headers

@@ -68,8 +68,9 @@ skipped, neither listed nor refused, since version control and builds drop it.
 A deployment adds names of its own through ``ignored_names`` (``CANOPY_LIBRARY_IGNORED_NAMES``,
 read by :func:`ignored_names_from_env` where no settings object is at hand); empty by default.
 
-Stdlib only, besides ``canopy_mcp.store`` for the suffix sets and the channel
-index, ``canopy_mcp.text`` for the name rule and the case collisions, and
+Stdlib only, besides ``canopy_mcp.store`` for the suffix sets, the channel
+index and :func:`is_ignored_name` (the store's reads follow the same predicate),
+``canopy_mcp.text`` for the name rule and the case collisions, and
 ``canopy_mcp.navigation`` for the name of the navigation file.
 """
 
@@ -87,10 +88,9 @@ from canopy_mcp.text import has_forbidden_char, casefold_collisions
 from canopy_mcp.store import (
     SCREEN_SUFFIX,
     IMAGE_SUFFIXES,
-    RESERVED_ENDINGS,
-    RESERVED_SEGMENTS,
     CHANNEL_INDEX_FILE,
     MAX_CHANNEL_INDEX_BYTES,
+    is_ignored_name,
     is_channel_index,
 )
 from canopy_mcp.navigation import NAVIGATION_FILE
@@ -194,25 +194,6 @@ def library_digest(listing: bytes) -> str:
 def ignored_names_from_env(environ: Mapping[str, str] = os.environ) -> frozenset[str]:
     """The case-folded names of :data:`IGNORED_NAMES_ENV`; empty when it is unset or empty."""
     return frozenset(name.casefold() for name in environ.get(IGNORED_NAMES_ENV, "").split())
-
-
-def is_ignored_name(segment: str, ignored_names: Iterable[str] = ()) -> bool:
-    """Whether a file or directory called ``segment`` is one a copy of the library leaves out.
-
-    True for a name starting with ``.``, for ``__pycache__``, for a name in
-    ``ignored_names`` (case-folded) and for a name ending in ``.swp``, ``.swo``,
-    ``.pyc``, ``.pyo``, ``.pyd``, ``.log`` or ``.pid``, each compared on
-    ``segment.casefold()``. These are the store's reserved names without its
-    leading-``-`` rule, which keeps ids clear of command-line options and has
-    nothing to do with what a copy holds.
-    """
-    folded = segment.casefold()
-    return (
-        folded.startswith(".")
-        or folded in RESERVED_SEGMENTS
-        or folded in ignored_names
-        or folded.endswith(RESERVED_ENDINGS)
-    )
 
 
 def refusal_text(refusal: Refusal) -> str:

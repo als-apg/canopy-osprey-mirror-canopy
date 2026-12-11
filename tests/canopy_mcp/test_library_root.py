@@ -19,8 +19,10 @@ from canopy_mcp.app import create_app
 from canopy_mcp.png import PNG_SIGNATURE
 from canopy_mcp.urls import draft_url, embed_path
 from canopy_mcp.store import (
+    SCREEN_SUFFIX,
     MAX_CHANNEL_INDEX_BYTES,
     DraftStore,
+    DraftNotFound,
     ReadOnlyStore,
     InvalidDraftId,
     open_stores,
@@ -31,6 +33,7 @@ from canopy_mcp.tools import drafts, _common, convert, screenshot
 from canopy_mcp.config import Settings
 from canopy_mcp.server import AUTHORING_TOOLS
 from canopy_mcp.catalog import set_catalog, build_catalog
+from canopy_mcp.listing import scan, judge
 from canopy_mcp.tools.push import request_push
 from canopy_mcp.tools.check import check
 from canopy_mcp.tools.drafts import (
@@ -281,6 +284,92 @@ def test_library_store_serves_a_folder_channel_index(roots: tuple[Path, Path]) -
     for relpath in [*NOT_AN_INDEX, "screens/sr/deep/../channel-index.json", "screens/sr/%2e%2e/sr/channel-index.json"]:
         assert library.resolve_static(relpath) is None, relpath
     assert library.resolve_static("screens/rf/channel-index.json") is None
+
+
+ADMISSION_IGNORED = ("var",)
+# Paths below a library root that the listing refuses; the library also holds regular files beside them.
+NOT_ADMITTED = [
+    "screens/ring/channel-index.json",  # a symlink to the library report
+    "screens/x.png",  # a symlink to the navigation file
+    "screens/ring/l.screen.json",  # a symlink to a real screen
+    "screens/.hid/a.screen.json",
+    "screens/.hid/a.png",
+    "screens/__pycache__/x.png",
+    "screens/var/v.screen.json",  # one of the deployment's ignored names
+]
+
+
+def _admission_library(root: Path) -> Path:
+    _put(root / "LIBRARY-REPORT.json", {"files": []})
+    _put(root / "navigation.json", {"entries": []})
+    _put(root / "screens" / "ring" / "overview.screen.json", _doc("Ring"))
+    _put(root / "screens" / "ring" / "logo.png", PNG)
+    (root / "screens" / "ring" / "channel-index.json").symlink_to("../../LIBRARY-REPORT.json")
+    (root / "screens" / "x.png").symlink_to("../navigation.json")
+    (root / "screens" / "ring" / "l.screen.json").symlink_to("overview.screen.json")
+    _put(root / "screens" / ".hid" / "a.screen.json", _doc("Hidden"))
+    _put(root / "screens" / ".hid" / "a.png", PNG)
+    _put(root / "screens" / "__pycache__" / "x.png", PNG)
+    _put(root / "screens" / "var" / "v.screen.json", _doc("Ignored"))
+    return root
+
+
+@pytest.mark.parametrize("relpath", NOT_ADMITTED)
+def test_library_store_serves_only_what_the_listing_admits(tmp_path: Path, relpath: str) -> None:
+    root = _admission_library(tmp_path / "library")
+    _, library = open_stores(tmp_path / "drafts", root, ignored_names=ADMISSION_IGNORED)
+
+    assert library is not None
+    assert library.resolve_static(relpath) is None
+    assert library.resolve_static("screens/ring/overview.screen.json") is not None
+    assert library.resolve_static("screens/ring/logo.png") is not None
+
+
+def test_library_store_lists_exactly_the_screens_of_the_listing(tmp_path: Path) -> None:
+    root = _admission_library(tmp_path / "library")
+    _, library = open_stores(tmp_path / "drafts", root, ignored_names=ADMISSION_IGNORED)
+
+    assert library is not None
+    listed = judge(scan(root), ignored_names=ADMISSION_IGNORED).paths
+    screens = sorted(
+        path.removeprefix("screens/").removesuffix(SCREEN_SUFFIX) for path in listed if path.endswith(SCREEN_SUFFIX)
+    )
+    assert screens == ["ring/overview"]
+    assert library.list() == screens
+    assert [entry["id"] for entry in library.manifest()["screens"]] == screens
+    with pytest.raises(DraftNotFound):
+        library.read("ring/l")
+
+
+def test_a_library_behind_a_symlinked_screens_folder_lists_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    _put(root / "panels" / "ring" / "overview.screen.json", _doc("Ring"))
+    (root / "screens").symlink_to("panels")
+    _, library = open_stores(tmp_path / "drafts", root)
+
+    assert library is not None
+    assert library.list() == []
+    assert library.resolve_static("screens/ring/overview.screen.json") is None
+
+
+def _admission_client(tmp_path: Path, **fields) -> TestClient:
+    root = _admission_library(tmp_path / "library")
+    s = Settings(drafts_dir=tmp_path / "drafts", library_dir=root, viewer_dist=FIXTURE_DIST, pv_mode="mock", **fields)
+    return TestClient(create_app(s, startup_hooks=[]))
+
+
+def test_a_linked_channel_index_is_a_404(tmp_path: Path) -> None:
+    with _admission_client(tmp_path) as c:
+        assert c.get("/drafts/library/screens/ring/channel-index.json").status_code == 404
+        assert c.get("/drafts/library/screens/.hid/a.png").status_code == 404
+        assert c.get("/drafts/library/screens/ring/logo.png").status_code == 200
+
+
+def test_the_manifest_and_serving_leave_out_the_deployments_ignored_names(tmp_path: Path) -> None:
+    with _admission_client(tmp_path, library_ignored_names=" ".join(ADMISSION_IGNORED)) as c:
+        screens = c.get("/drafts/manifest.json").json()["screens"]
+        assert [entry["id"] for entry in screens if entry["category"] == "library"] == ["ring/overview"]
+        assert c.get("/drafts/library/screens/var/v.screen.json").status_code == 404
 
 
 def test_a_personal_store_does_not_serve_a_channel_index(roots: tuple[Path, Path]) -> None:

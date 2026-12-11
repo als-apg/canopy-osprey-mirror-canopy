@@ -4356,6 +4356,977 @@
       }
     },
     {
+      "name": "macros: escapes, a default written in a reference, nested names, a cycle, a doubling list stopped by the growth bound",
+      "screenPath": "esc/top",
+      "docs": {
+        "esc/top": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "esc-top",
+          "metadata": {
+            "title": "esc-top",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [
+            {
+              "name": "S",
+              "default": "\\$(M)"
+            }
+          ],
+          "root": {
+            "id": "esc-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "x1",
+                "type": "pv-label",
+                "props": {
+                  "pv": "${S}:A"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x2",
+                "type": "text-label",
+                "props": {
+                  "text": "\\$(M)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x3",
+                "type": "pv-label",
+                "props": {
+                  "pv": "${N=dflt}:B"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x4",
+                "type": "pv-label",
+                "props": {
+                  "pv": "$(P$(I)):C"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x5",
+                "type": "text-label",
+                "props": {
+                  "text": "cost \\$5 $(A)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x6",
+                "type": "pv-label",
+                "props": {
+                  "pv": "$(A):D"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x7",
+                "type": "embedded-display",
+                "props": {
+                  "file": "${F}",
+                  "macros": {
+                    "F": "\\$(B)"
+                  }
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "x8",
+                "type": "embedded-display",
+                "props": {
+                  "file": "dbl.screen.json",
+                  "macros": {
+                    "M0": "x",
+                    "M1": "$(M0)$(M0)",
+                    "M2": "$(M1)$(M1)",
+                    "M3": "$(M2)$(M2)",
+                    "M4": "$(M3)$(M3)",
+                    "M5": "$(M4)$(M4)",
+                    "M6": "$(M5)$(M5)",
+                    "M7": "$(M6)$(M6)",
+                    "M8": "$(M7)$(M7)",
+                    "M9": "$(M8)$(M8)",
+                    "M10": "$(M9)$(M9)",
+                    "M11": "$(M10)$(M10)",
+                    "M12": "$(M11)$(M11)",
+                    "M13": "$(M12)$(M12)",
+                    "M14": "$(M13)$(M13)",
+                    "M15": "$(M14)$(M14)"
+                  }
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        },
+        "esc/dbl": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "esc-dbl",
+          "metadata": {
+            "title": "esc-dbl",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "esc-dbl-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "d1",
+                "type": "text-label",
+                "props": {
+                  "text": "$(M12)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "d2",
+                "type": "pv-label",
+                "props": {
+                  "pv": "D:$(M3)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "d3",
+                "type": "pv-label",
+                "props": {
+                  "pv": "D:$(M13)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "d4",
+                "type": "pv-label",
+                "props": {
+                  "pv": "D:$(M15)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        }
+      },
+      "docsRaw": {},
+      "invalidDocs": [],
+      "top": "esc/top",
+      "macros": {
+        "M": "m",
+        "I": "1",
+        "P1": "p",
+        "A": "$(A)x",
+        "B": ".."
+      },
+      "expect": {
+        "nodes": [
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "esc-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x1",
+            "type": "pv-label",
+            "props": {
+              "pv": "m:A"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x2",
+            "type": "text-label",
+            "props": {
+              "text": "$(M)"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x3",
+            "type": "pv-label",
+            "props": {
+              "pv": "dflt:B"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x4",
+            "type": "pv-label",
+            "props": {
+              "pv": "p:C"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x5",
+            "type": "text-label",
+            "props": {
+              "text": "cost $5 $(A)"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x6",
+            "type": "pv-label",
+            "props": {
+              "pv": "$(A):D"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x7",
+            "type": "embedded-display",
+            "props": {
+              "file": "${F}",
+              "macros": {
+                "F": "\\$(B)"
+              }
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/top",
+            "instance": "",
+            "nodeId": "x8",
+            "type": "embedded-display",
+            "props": {
+              "file": "dbl.screen.json",
+              "macros": {
+                "M0": "x",
+                "M1": "$(M0)$(M0)",
+                "M2": "$(M1)$(M1)",
+                "M3": "$(M2)$(M2)",
+                "M4": "$(M3)$(M3)",
+                "M5": "$(M4)$(M4)",
+                "M6": "$(M5)$(M5)",
+                "M7": "$(M6)$(M6)",
+                "M8": "$(M7)$(M7)",
+                "M9": "$(M8)$(M8)",
+                "M10": "$(M9)$(M9)",
+                "M11": "$(M10)$(M10)",
+                "M12": "$(M11)$(M11)",
+                "M13": "$(M12)$(M12)",
+                "M14": "$(M13)$(M13)",
+                "M15": "$(M14)$(M14)"
+              }
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/dbl",
+            "instance": "/0:x8",
+            "nodeId": "esc-dbl-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/dbl",
+            "instance": "/0:x8",
+            "nodeId": "d1",
+            "type": "text-label",
+            "props": {
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "esc/dbl",
+            "instance": "/0:x8",
+            "nodeId": "d2",
+            "type": "pv-label",
+            "props": {
+              "pv": "D:xxxxxxxx"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/dbl",
+            "instance": "/0:x8",
+            "nodeId": "d3",
+            "type": "pv-label",
+            "props": {
+              "pv": "D:$(M13)"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "esc/dbl",
+            "instance": "/0:x8",
+            "nodeId": "d4",
+            "type": "pv-label",
+            "props": {
+              "pv": "D:$(M15)"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          }
+        ],
+        "pvs": [
+          "D:xxxxxxxx",
+          "dflt:B",
+          "m:A",
+          "p:C"
+        ]
+      }
+    },
+    {
+      "name": "hidden nodes, visible as text: false, no and 0 hide in any case after a trim, from a macro or a default too; anything else shows",
+      "screenPath": "vis/top",
+      "docs": {
+        "vis/top": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "vis-top",
+          "metadata": {
+            "title": "vis-top",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "vis-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "t1",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T1",
+                  "visible": "false"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t2",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T2",
+                  "visible": " No "
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t3",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T3",
+                  "visible": "0"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t4",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T4",
+                  "visible": " FALSE "
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t5",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T5",
+                  "visible": "$(V)"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t6",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T6",
+                  "visible": "${SHOW=no}"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t7",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T7",
+                  "visible": "off"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t8",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T8",
+                  "visible": "true"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "t9",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:T9",
+                  "visible": ""
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "TE1",
+                "type": "embedded-display",
+                "props": {
+                  "file": "e1.screen.json",
+                  "visible": " no "
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "TE2",
+                "type": "embedded-display",
+                "props": {
+                  "file": "e2.screen.json"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        },
+        "vis/e1": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "vis-e1",
+          "metadata": {
+            "title": "vis-e1",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "vis-e1-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "y1",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:E1"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        },
+        "vis/e2": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "vis-e2",
+          "metadata": {
+            "title": "vis-e2",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "vis-e2-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "y2",
+                "type": "pv-label",
+                "props": {
+                  "pv": "VIS:E2"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        }
+      },
+      "docsRaw": {},
+      "invalidDocs": [],
+      "top": "vis/top",
+      "macros": {
+        "V": "false"
+      },
+      "expect": {
+        "nodes": [
+          {
+            "screen": "vis/top",
+            "instance": "",
+            "nodeId": "vis-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "vis/top",
+            "instance": "",
+            "nodeId": "t7",
+            "type": "pv-label",
+            "props": {
+              "pv": "VIS:T7",
+              "visible": "off"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "vis/top",
+            "instance": "",
+            "nodeId": "t8",
+            "type": "pv-label",
+            "props": {
+              "pv": "VIS:T8",
+              "visible": "true"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "vis/top",
+            "instance": "",
+            "nodeId": "t9",
+            "type": "pv-label",
+            "props": {
+              "pv": "VIS:T9",
+              "visible": ""
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "vis/top",
+            "instance": "",
+            "nodeId": "TE2",
+            "type": "embedded-display",
+            "props": {
+              "file": "e2.screen.json"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "vis/e2",
+            "instance": "/1:TE2",
+            "nodeId": "vis-e2-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "vis/e2",
+            "instance": "/1:TE2",
+            "nodeId": "y2",
+            "type": "pv-label",
+            "props": {
+              "pv": "VIS:E2"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          }
+        ],
+        "pvs": [
+          "VIS:E2",
+          "VIS:T7",
+          "VIS:T8",
+          "VIS:T9"
+        ]
+      }
+    },
+    {
+      "name": "hover lines are not channels: a node's hover label reads its lines only while it shows",
+      "screenPath": "hov/top",
+      "docs": {
+        "hov/top": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "hov-top",
+          "metadata": {
+            "title": "hov-top",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [],
+          "root": {
+            "id": "hov-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "h1",
+                "type": "rectangle",
+                "props": {
+                  "pvName": "HOV:OWN",
+                  "hoverLabelLines": [
+                    {
+                      "pv": "HOV:LINE",
+                      "label": "line"
+                    },
+                    {
+                      "text": "note"
+                    }
+                  ]
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "h2",
+                "type": "pv-button",
+                "props": {
+                  "pv": "HOV:SP",
+                  "label": "Set",
+                  "hoverLabelLines": [
+                    {
+                      "pv": "HOV:READ"
+                    }
+                  ]
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "h3",
+                "type": "pv-button",
+                "props": {
+                  "pv": "loc://hov",
+                  "label": "Local",
+                  "hoverLabelLines": [
+                    {
+                      "pv": "HOV:MACHINE"
+                    }
+                  ]
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        }
+      },
+      "docsRaw": {},
+      "invalidDocs": [],
+      "top": "hov/top",
+      "macros": {},
+      "expect": {
+        "nodes": [
+          {
+            "screen": "hov/top",
+            "instance": "",
+            "nodeId": "hov-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "hov/top",
+            "instance": "",
+            "nodeId": "h1",
+            "type": "rectangle",
+            "props": {
+              "pvName": "HOV:OWN",
+              "hoverLabelLines": [
+                {
+                  "pv": "HOV:LINE",
+                  "label": "line"
+                },
+                {
+                  "text": "note"
+                }
+              ]
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "hov/top",
+            "instance": "",
+            "nodeId": "h2",
+            "type": "pv-button",
+            "props": {
+              "pv": "HOV:SP",
+              "label": "Set",
+              "hoverLabelLines": [
+                {
+                  "pv": "HOV:READ"
+                }
+              ]
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "hov/top",
+            "instance": "",
+            "nodeId": "h3",
+            "type": "pv-button",
+            "props": {
+              "pv": "loc://hov",
+              "label": "Local",
+              "hoverLabelLines": [
+                {
+                  "pv": "HOV:MACHINE"
+                }
+              ]
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          }
+        ],
+        "pvs": [
+          "HOV:OWN",
+          "HOV:SP"
+        ]
+      }
+    },
+    {
       "name": "group: an embed shows the top-level group its base group names (macros expanded, rules ignored); a nested or empty name shows the whole screen",
       "screenPath": "grp/top",
       "docs": {

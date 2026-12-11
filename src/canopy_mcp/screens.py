@@ -120,6 +120,11 @@ _CLOSER = {"(": ")", "{": "}"}
 _MAX_DEFAULT_PASSES = 5
 # Phoebus `MacroHandler.MAX_RECURSION`: replacements before a text counts as never resolving.
 _MAX_REPLACEMENTS = 100
+# How many characters longer than its template one expansion may make a text, as the
+# runtime's MAX_EXPANSION_GROWTH. A macro list or declared defaults resolve name by name,
+# each value reading the ones before it, so values that each name the previous one twice
+# double at every step; past this bound a text counts as never resolving, as a cycle does.
+_MAX_EXPANSION_GROWTH = 4096
 
 #: The built-in macros of a top screen (Phoebus ``$(DID)`` and ``$(DNAME)``).
 DISPLAY_ID_MACRO = "DID"
@@ -326,7 +331,9 @@ def _expand(template: str, lookup: _Lookup) -> str:
     reference (``B=$(A)b``) and a name built of references (``$(P$(I))``) resolve too. A
     ``$`` with a backslash right before it starts no reference, and every ``\\$`` becomes
     ``$`` at the end. A text that needs more than ``_MAX_REPLACEMENTS`` replacements (a
-    cycle) is given back as written.
+    cycle), or a replacement that makes it more than ``_MAX_EXPANSION_GROWTH`` characters
+    longer than the template, gives the template back as written, each ``\\$`` made ``$``
+    as on any other exit.
     """
     if "$" not in template:
         return template
@@ -351,8 +358,10 @@ def _expand(template: str, lookup: _Lookup) -> str:
             continue
         replaced += 1
         if replaced > _MAX_REPLACEMENTS:
-            return template
+            return template.replace("\\$", "$")
         text = text[:i] + (value if value is not None else text[reference[1] + 1 : end]) + text[end + 1 :]
+        if len(text) - len(template) > _MAX_EXPANSION_GROWTH:
+            return template.replace("\\$", "$")
         closing_brace = _brace_finder(text)
         i = text.find("$")
     return text.replace("\\$", "$")
@@ -676,6 +685,8 @@ def _plain_macro_values(marked: str) -> bool:
             from_value = True
         elif c == _VALUE_END:
             depth -= 1
+            # A value that supplies a default's `=` splits its marks; refused on purpose, even
+            # when the default it opens is harmless.
             if depth < 0:
                 return False
             if depth == 0:

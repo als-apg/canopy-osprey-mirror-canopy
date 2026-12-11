@@ -492,6 +492,14 @@ def build_routes(
             return _missing()
         return FileResponse(target, headers={"Cache-Control": NO_CACHE})
 
+    async def trace_site_config(request: Request) -> Response:
+        """Trace's site defaults, the ``config.json`` of its build, never cached; a 404 when the build has none."""
+        trace = settings.trace_dist
+        target = _file_under(trace, "config.json") if trace else None
+        if target is None:
+            return _missing()
+        return FileResponse(target, media_type="application/json", headers={"Cache-Control": NO_CACHE})
+
     async def channels(request: Request) -> Response:
         """The channel catalog ``CANOPY_CHANNELS_FILE`` names (a JSON array of addresses), for PV autocomplete.
 
@@ -537,6 +545,7 @@ def build_routes(
         Route("/trace/", trace_index, methods=["GET", "HEAD"]),
         Route("/trace/assets/{path:path}", trace_asset, methods=["GET", "HEAD"]),
         Route("/trace/favicon.svg", trace_favicon, methods=["GET", "HEAD"]),
+        Route("/trace/config.json", trace_site_config, methods=["GET", "HEAD"]),
         Route(f"/{CORRELATION_PATH}", correlation_page, methods=["GET", "HEAD"]),
         Route(f"/{WAVEFORM_PATH}", waveform_page, methods=["GET", "HEAD"]),
         # Claim the rest of /trace so the router never slash-redirects into it.

@@ -1,4 +1,4 @@
-"""The react-trace routes: exactly ``/trace/``, its assets and favicon, nothing else."""
+"""The react-trace routes: exactly ``/trace/``, its assets, favicon and site config, nothing else."""
 
 import re
 from pathlib import Path
@@ -20,13 +20,14 @@ QUERY = "pv=XFER:DIAG:BPM:01:POSITION:X&range=-1h"
 HOST_LINKS = Path(__file__).parent / "fixtures" / "host_links.html"
 HOST_PATHS = ["design-system/css/tokens.css", "static/fonts/fonts.css", "design-system/css/canopy-host.css"]
 TRACE_PAGES = ["/trace/", "/trace/correlation.html"]
+SITE_CONFIG = '{"plot": {"range": "-1h"}}\n'
 
 
 def _bases(body: str) -> list[str]:
     return re.findall(r'<base href="([^"]*)">', body)
 
 
-def _make_dist(root: Path, *, index: bool = True) -> Path:
+def _make_dist(root: Path, *, index: bool = True, site_config: bool = True) -> Path:
     (root / "assets").mkdir(parents=True)
     if index:
         (root / "index.html").write_text(
@@ -35,6 +36,8 @@ def _make_dist(root: Path, *, index: bool = True) -> Path:
         )
     (root / "assets" / "app.js").write_text("console.log('trace')")
     (root / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    if site_config:
+        (root / "config.json").write_text(SITE_CONFIG)
     return root
 
 
@@ -126,6 +129,25 @@ def test_favicon(client: TestClient) -> None:
     assert "<svg" in r.text
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_trace_site_config(client: TestClient, method: str) -> None:
+    """Trace's site defaults, next to its page and never cached, as Trace's own nginx serves them."""
+    r = client.request(method, "/trace/config.json")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/json")
+    assert r.headers["cache-control"] == "no-cache"
+    if method == "GET":
+        assert r.text == SITE_CONFIG
+
+
+def test_trace_site_config_absent_404(tmp_path: Path) -> None:
+    dist = _make_dist(tmp_path / "trace", site_config=False)
+    with _client(tmp_path, dist) as c:
+        r = c.get("/trace/config.json")
+    assert r.status_code == 404
+    assert "location" not in r.headers
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -138,6 +160,8 @@ def test_favicon(client: TestClient) -> None:
         "/trace/sub/",
         "/trace/s/x",
         "/trace/assets/sub/../../index.html",
+        "/trace/config.json/x",
+        "/trace/assets/../config.json/",
     ],
 )
 def test_other_trace_paths_404(client: TestClient, path: str) -> None:
@@ -198,7 +222,7 @@ def test_config_trace_query_defaults_empty(tmp_path: Path) -> None:
 def test_no_trace_dist(tmp_path: Path) -> None:
     with _client(tmp_path, None, QUERY) as c:
         assert "trace" not in c.get("/config.json").json()
-        for path in ("/trace/", "/trace/assets/app.js", "/trace/favicon.svg", "/trace"):
+        for path in ("/trace/", "/trace/assets/app.js", "/trace/favicon.svg", "/trace/config.json", "/trace"):
             r = c.get(path)
             assert r.status_code == 404, path
             assert "location" not in r.headers
