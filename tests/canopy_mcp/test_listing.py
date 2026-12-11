@@ -21,6 +21,7 @@ from canopy_mcp.store import (
     CHANNEL_INDEX_FILE,
     MAX_CHANNEL_INDEX_BYTES,
     write_atomic,
+    is_ignored_name,
     is_reserved_segment,
 )
 from canopy_mcp.navigation import NAVIGATION_FILE
@@ -246,6 +247,10 @@ def test_every_left_out_name_is_refused_below_screens(name: str) -> None:
     judged = listing.judge([entry], ignored_names=CONFIGURED)
     assert judged.files == ()
     assert [refusal["path"] for refusal in judged.refusals] == [f"screens/a/{name}"]
+
+
+def test_the_listing_and_the_store_share_one_name_predicate() -> None:
+    assert listing.is_ignored_name is is_ignored_name
 
 
 def test_the_name_predicate_is_the_reserved_rule_without_the_leading_dash() -> None:

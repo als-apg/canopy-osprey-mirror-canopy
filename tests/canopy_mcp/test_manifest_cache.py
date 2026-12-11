@@ -30,10 +30,10 @@ from canopy_mcp.store import (
     SCREEN_SUFFIX,
     DraftStore,
     id_pattern,
-    contained_file,
     summarize_description,
 )
 from canopy_mcp.config import Settings
+from canopy_mcp.listing import scan, judge
 
 # --- counting opens ---------------------------------------------------------
 # An audit hook sees every open, whichever call made it (``open``, ``os.open``,
@@ -123,15 +123,31 @@ def tree(tmp_path) -> Path:
     return root
 
 
+def _admitted(store: DraftStore, path: Path) -> Path | None:
+    """The file a screen at ``path`` is read from: a library's is on its listing, a personal one's under ``screens/``."""
+    relpath = path.relative_to(store.root).as_posix()
+    if store.category != DRAFTS:
+        return path if relpath in judge(scan(store.root), ignored_names=store.ignored_names).paths else None
+    try:
+        target = path.resolve(strict=True)
+    except OSError:
+        return None
+    return target if target.is_relative_to(store.root.resolve() / "screens") and target.is_file() else None
+
+
 def from_scratch(store: DraftStore, *, descriptions: bool = False) -> dict[str, list[dict[str, Any]]]:
-    """The manifest read from the tree with nothing remembered: every listed screen resolved, read and hashed."""
+    """The manifest read from the tree with nothing remembered: every admitted screen read and hashed.
+
+    A library lists what its listing (``canopy_mcp.listing``) lists; a personal
+    store, every screen file that resolves under its own ``screens/``.
+    """
     prefix = "" if store.category == DRAFTS else f"{store.category}/"
     entries = {}
     for path in store.screens.rglob(f"*{SCREEN_SUFFIX}"):
         draft_id = path.relative_to(store.screens).as_posix()[: -len(SCREEN_SUFFIX)]
         if not id_pattern(store.category).fullmatch(draft_id) or draft_id.split("/")[0] in store.reserved:
             continue
-        target = contained_file(store.root, path.relative_to(store.root))
+        target = _admitted(store, path)
         if target is None:
             continue
         data = target.read_bytes()
@@ -200,7 +216,9 @@ def test_the_fixture_lists_what_the_rules_say(tree):
         "top",
     ]
     library = [entry["id"] for entry in from_scratch(DraftStore(tree, read_only=True, category="library"))["screens"]]
-    assert library == sorted([*listed, "library/x", "has.dot", "with space/x", "folder.screen.json/inside"])
+    # A library holds no symlink, so its listing leaves out the alias.
+    expected = [*listed, "library/x", "has.dot", "with space/x", "folder.screen.json/inside"]
+    assert library == sorted(set(expected) - {"alias"})
 
 
 @pytest.mark.parametrize("descriptions", [False, True], ids=["viewer", "descriptions"])
@@ -225,14 +243,16 @@ def test_list_is_the_ids_of_the_manifest(store):
     assert store.list() == [entry["id"] for entry in from_scratch(store)["screens"]]
 
 
-def test_a_symlinked_screens_directory_is_listed_as_it_resolves(tmp_path):
+def test_a_symlinked_screens_directory_lists_nothing(tmp_path):
+    # A store's writes are held to its own screens/, and so are its reads: a screens/
+    # that is a link to another folder of the store lists nothing.
     inside = tmp_path / "store"
     _put(inside, "x.screen.json", _screen("Inside")).parent.rename(inside / "kept")
     (inside / "screens").symlink_to(inside / "kept", target_is_directory=True)
-    store = DraftStore(inside)
-    for _ in range(2):
-        assert store.manifest() == from_scratch(store)
-        assert [entry["id"] for entry in store.manifest()["screens"]] == ["x"]
+    for store in (DraftStore(inside), DraftStore(inside, read_only=True, category="library")):
+        for _ in range(2):
+            assert store.manifest() == from_scratch(store) == {"screens": []}
+            assert store.list() == []
 
     outside = tmp_path / "elsewhere"
     _put(outside, "y.screen.json", _screen("Outside"))
@@ -467,6 +487,9 @@ def test_a_listed_screen_that_becomes_a_link_inside_the_store_follows_it(store):
     for _ in range(2):
         after = store.manifest()
         assert after == from_scratch(store)
+    if store.category != DRAFTS:  # a library holds no symlink: the link leaves its listing
+        assert "ring/overview" not in [entry["id"] for entry in after["screens"]]
+        return
     assert {entry["id"]: entry["title"] for entry in after["screens"]}["ring/overview"] == "Übersicht … é"
     # The link's target changes; the link itself does not.
     _put(store.root, "ring/unicode.screen.json", _screen("Target edited"))
