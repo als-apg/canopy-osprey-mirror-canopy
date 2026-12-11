@@ -206,6 +206,7 @@ def test_relay_on_control_with_a_machine_channel_writes_to_the_machine(ntype: st
         {"pv": "loc://flag"},
         {"pv": "formula://calc"},
         {"pv": "loc://a", "readbackPV": "formula://b"},
+        {"pv": "loc://a", "readbackPV": "SR:RB"},
         {"pv": "  "},
         {},
     ],
@@ -219,7 +220,6 @@ def test_relay_on_control_without_a_machine_channel_is_not_relayed(props: dict[s
 @pytest.mark.parametrize(
     "props",
     [
-        {"pv": "loc://a", "readbackPV": "SR:RB"},
         {"pv": "ca://SR:X"},
         {"pv": "pva://SR:X"},
         {"pv": "${P}:X"},

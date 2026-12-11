@@ -27,14 +27,13 @@ from canopy_mcp.screens import (
     props_of,
     has_macro,
     substitute,
-    raw_channels,
     is_unresolved,
 )
 from canopy_mcp.channels import (
     LOC_PREFIX,
     CHANNEL_KEY,
     WRITE_PV_ACTION,
-    WRITE_CAPABLE_TYPES,
+    written_channels,
 )
 from canopy_mcp.check.refs import (
     IMAGE_PROPS,
@@ -100,15 +99,15 @@ def _may_write(action_type: Any) -> bool:
 def _written_names(raw: dict[str, Any], props: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """``(kind, pv as written)`` for every write one node names.
 
-    A write-capable widget writes each of its channels. An action is judged on
+    A write-capable widget writes its channels but its readbacks
+    (:func:`canopy_mcp.channels.written_channels`). An action is judged on
     its substituted form (so ``type: "$(T)"`` defaulting to ``write_pv`` counts,
     and one whose type still holds a macro counts too: the caller may pick
     ``write_pv``), and its ``pvName`` is reported as written.
     """
     ntype = raw.get("type")
     raw_props = props_of(raw)
-    if isinstance(ntype, str) and ntype in WRITE_CAPABLE_TYPES:
-        yield from ((ntype, name) for name in raw_channels(ntype, raw_props))
+    yield from ((ntype, name) for _, name in written_channels(ntype, raw_props))
     actions, written = props.get("actions"), raw_props.get("actions")
     if not isinstance(actions, list):
         return
@@ -132,10 +131,11 @@ def list_screen_write_bindings(
     The screen is expanded in the viewer's mode with no caller macros and with
     ``include_hidden=True``: a rule can show a statically hidden widget, so its
     bindings count. A row is a ``write_pv`` action's ``pvName`` (``kind``
-    ``write_pv``) or a channel of a write-capable widget (``kind`` its type, one
-    of ``WRITE_CAPABLE_TYPES``). An action counts when its substituted ``type``
-    is ``write_pv`` or still holds a macro. ``top`` is ``draft_id``; ``screen``
-    and ``instance`` say where under it the node sits.
+    ``write_pv``) or a channel a write-capable widget writes (``kind`` its type,
+    one of ``WRITE_CAPABLE_TYPES``; a ``readbackPV`` is read, never written, and
+    is no row). An action counts when its substituted ``type`` is ``write_pv``
+    or still holds a macro. ``top`` is ``draft_id``; ``screen`` and
+    ``instance`` say where under it the node sits.
 
     ``pvResolved`` is the substituted, trimmed name. Only a name that is blank
     as written is no binding: one that comes out blank after substitution is a

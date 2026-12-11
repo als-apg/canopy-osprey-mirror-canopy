@@ -222,7 +222,7 @@ def test_equal_write_binding_rows_are_listed_once(tmp_path):
         _screen(
             "top",
             # one PV under two channel keys of one widget, and one written twice by one button
-            _w("b", "pv-button", pv="SAME", channel="SAME", readbackPV="OTHER"),
+            _w("b", "pv-button", pv="SAME", channel="SAME"),
             _w(
                 "act",
                 "regular-button",
@@ -237,7 +237,6 @@ def test_equal_write_binding_rows_are_listed_once(tmp_path):
     rows = library_screens.list_write_bindings(DraftStore(tmp_path))
     assert [(r["top"], r["nodeId"], r["kind"], r["pvAsWritten"]) for r in rows] == [
         ("d/top", "b", "pv-button", "SAME"),
-        ("d/top", "b", "pv-button", "OTHER"),
         ("d/top", "act", "write_pv", "TWICE"),
         ("d/top", "act", "write_pv", " TWICE"),  # spelled differently: its own row
     ]
@@ -297,6 +296,13 @@ def test_a_hover_line_on_a_write_capable_widget_is_no_write_binding(tmp_path):
     # The hover label reads its lines only while it shows; the button writes its own channel.
     rows = _rows(tmp_path, _w("b", "pv-button", pv="DEV:1:SP", hoverLabelLines=[{"pv": "DEV:1:Current"}]))
     assert [r["pvResolved"] for r in rows] == ["DEV:1:SP"]
+
+
+def test_a_buttons_readback_channel_is_no_write_binding(tmp_path):
+    # The button shows its state, alarm border and disconnected look from readbackPV;
+    # a click writes only its control channel.
+    rows = _rows(tmp_path, _w("b", "pv-button", pv="DEV:1:CMD", readbackPV="DEV:1:STATE"))
+    assert [r["pvResolved"] for r in rows] == ["DEV:1:CMD"]
 
 
 # --- holes the listing must not have ----------------------------------------------

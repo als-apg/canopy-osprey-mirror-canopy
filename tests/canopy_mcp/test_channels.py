@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from canopy_mcp import channels
-from canopy_mcp.channels import EMBED_TYPE, UNKNOWN_TYPE, iter_channels
+from canopy_mcp.channels import EMBED_TYPE, UNKNOWN_TYPE, iter_channels, written_channels
 
 SRC = Path(channels.__file__).parent
 
@@ -99,3 +99,23 @@ def test_semantic_has_no_function_local_import_of_screens():
     ]
     assert local == []
     assert "canopy_mcp.channels" in _imported_modules(SRC / "check" / "semantic.py")
+
+
+def test_a_write_capable_widget_writes_every_channel_but_its_readbacks():
+    props = {
+        "pv": "W:CMD",
+        "readbackPV": "R:STATE",
+        "curves": [{"readbackPV": "R:DEEP", "channel": "W:DEEP"}],
+        "hoverLabelLines": [{"pv": "R:HOVER"}],
+    }
+    assert list(written_channels("pv-button", props)) == [
+        (("pv",), "W:CMD"),
+        (("curves", 0, "channel"), "W:DEEP"),
+    ]
+    # the readbacks are still channels the widget subscribes to
+    assert ("readbackPV",) in [path for path, _ in iter_channels("pv-button", props)]
+
+
+@pytest.mark.parametrize("ntype", ["regular-button", "pv-label", EMBED_TYPE, UNKNOWN_TYPE, None])
+def test_a_type_that_writes_no_channel_has_no_written_channels(ntype):
+    assert list(written_channels(ntype, {"pv": "A", "readbackPV": "B"})) == []
