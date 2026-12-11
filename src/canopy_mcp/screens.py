@@ -10,8 +10,9 @@ this module.
 - :func:`expand` lists every node the renderer mounts, per screen instance (the
   top screen, then each embedded screen in document order), with its
   macro-substituted base props. It does not descend into the children of an
-  ``embedded-display`` (its embed expands through ``file``), an
-  ``unknown-widget`` or an unmapped type.
+  ``embedded-display`` (its embed expands through ``file``, narrowed to one
+  group by its ``group``: :func:`select_group`), an ``unknown-widget`` or an
+  unmapped type.
 - :func:`expanded_pvs` is the runtime collector's PV list, sorted and unique.
 - :func:`visits` is the walk itself, raw node beside expanded node, for the
   callers that judge what a node does (the write-binding listing).
@@ -1012,8 +1013,68 @@ def _walk_mounted(root: Any, macros: Macros):
     yield from walk(root, [], _SHOWN)
 
 
+_GROUP_TYPES = frozenset({"group", "group-box"})
+
+
+def _shifted(node: dict[str, Any], dx: float, dy: float) -> dict[str, Any]:
+    """``node`` and its subtree moved by (``dx``, ``dy``): IR children keep screen coordinates."""
+    geometry = node.get("geometry") or {}
+    out = {**node, "geometry": {**geometry, "x": geometry.get("x", 0) - dx, "y": geometry.get("y", 0) - dy}}
+    children = node.get("children")
+    if isinstance(children, list):
+        out["children"] = [_shifted(child, dx, dy) if isinstance(child, dict) else child for child in children]
+    return out
+
+
+def select_group(doc: dict[str, Any], name: Any) -> dict[str, Any]:
+    """``doc`` showing only its top-level group named ``name``; ``doc`` itself when there is none.
+
+    The runtime's ``selectGroup`` (``embedGroup.ts``): an ``embedded-display`` whose
+    ``group`` names a top-level ``group`` or ``group-box`` (by its ``name`` prop) shows
+    only that group's children, moved so their bounding box starts at the top-left
+    corner, the screen sized to that box and drawn on the group's background colour.
+    The walk selects with the base ``group``, macro-substituted.
+    """
+    if not isinstance(name, str) or name == "":
+        return doc
+    root = doc.get("root")
+    if not isinstance(root, dict):
+        return doc
+    top = root.get("children")
+    group = next(
+        (
+            node
+            for node in (top if isinstance(top, list) else [])
+            if isinstance(node, dict) and node.get("type") in _GROUP_TYPES and props_of(node).get("name") == name
+        ),
+        None,
+    )
+    if group is None:
+        return doc
+    children = [child for child in group.get("children") or [] if isinstance(child, dict)]
+    boxes = [child.get("geometry") or {} for child in children]
+    own = group.get("geometry") or {}
+    left = min((g.get("x", 0) for g in boxes), default=own.get("x", 0))
+    top_y = min((g.get("y", 0) for g in boxes), default=own.get("y", 0))
+    right = max((g.get("x", 0) + g.get("width", 0) for g in boxes), default=left)
+    bottom = max((g.get("y", 0) + g.get("height", 0) for g in boxes), default=top_y)
+    size = {"width": right - left, "height": bottom - top_y}
+    background = props_of(group).get("backgroundColor")
+    root_props = props_of(root)
+    return {
+        **doc,
+        "metadata": {**(doc.get("metadata") or {}), "size": size},
+        "root": {
+            **root,
+            "props": root_props if background is None else {**root_props, "backgroundColor": background},
+            "geometry": {**(root.get("geometry") or {}), **size},
+            "children": [_shifted(child, left, top_y) for child in children],
+        },
+    }
+
+
 def _embed_slots(doc: dict[str, Any], macros: Macros, include_hidden: bool):
-    """``(slot, node, file, node macros, hidden)`` per embed that names a file.
+    """``(slot, node, file, node macros, hidden, group)`` per embed that names a file.
 
     ``slot`` is the runtime's embedOrder index: counted over the shown embeds
     and the hidden ones that reserve theirs, whatever ``include_hidden`` says.
@@ -1040,6 +1101,7 @@ def _embed_slots(doc: dict[str, Any], macros: Macros, include_hidden: bool):
             file,
             node_macros if isinstance(node_macros, dict) else None,
             state != _SHOWN,
+            props.get("group"),
         )
 
 
@@ -1131,13 +1193,16 @@ def _walk(
         if instance.depth + 1 > MAX_DEPTH:
             return
         children: list[_Instance] = []
-        for slot, node, file, node_macros, node_hidden in _embed_slots(current, instance.macros, include_hidden):
+        for slot, node, file, node_macros, node_hidden, group_name in _embed_slots(
+            current, instance.macros, include_hidden
+        ):
             ref = fold_ref(top_path, instance.chain, file)
             if ref in instance.ancestors:
                 continue
             child = _load(tree, path_of(ref), listing)
             if child is None:
                 continue
+            child = select_group(child, group_name)
             children.append(_embed_instance(instance, slot, node, file, node_macros, node_hidden, ref, child))
         for child_instance in children:
             yield from visit(child_instance)

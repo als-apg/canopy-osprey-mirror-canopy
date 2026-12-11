@@ -60,7 +60,7 @@ def test_mapped_types_equal_the_vectors():
 
 def test_every_case_has_a_unique_name():
     names = [case["name"] for case in CASES]
-    assert len(names) == len(set(names)) == 17
+    assert len(names) == len(set(names)) == 18
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"][:60] for case in CASES])
