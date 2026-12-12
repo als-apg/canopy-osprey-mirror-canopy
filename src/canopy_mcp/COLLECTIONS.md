@@ -39,7 +39,7 @@ No other key is allowed, here or in a member or a layout node.
 A member is one of two kinds (identity and key grammar: `canopy_mcp.member_key`):
 
 ```text
-{"screen": "<category>/<id>", "macros"?: {"<name>": "<value>", ...}}
+{"screen": "<category>/<id>", "macros"?: {"<name>": "<value>", ...}, "name"?: "<label>"}
 {"tool": "<tool id>", "query"?: "<opaque>", "name"?: "<label>"}
 ```
 
@@ -54,8 +54,9 @@ A member is one of two kinds (identity and key grammar: `canopy_mcp.member_key`)
   `query` means the tool's config default, `""` a blank tool; a query is opaque
   text of at most `MAX_QUERY_BYTES` (4096) UTF-8 bytes. Whether it parses is the
   viewer's concern.
-- `name` follows the collection `name` rule. Every tool member of a facility
-  collection carries one.
+- `name`, on either kind, follows the collection `name` rule and is the member's
+  label in the viewer. Every tool member of a facility collection carries one; a
+  screen member without one is labelled by its screen's title.
 - No two members share a `member_key`.
 
 ## The layout

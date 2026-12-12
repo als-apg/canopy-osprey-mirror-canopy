@@ -29,6 +29,7 @@ A member is either a screen or a tool:
 
 ```json
 {"screen": "library/facility/overview", "macros": {"SECTOR": "3"}}
+{"screen": "library/bts/OpsLauncher", "name": "BTS launcher"}
 {"tool": "trace", "name": "Beam current", "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h"}
 ```
 
@@ -38,6 +39,9 @@ A member is either a screen or a tool:
   collection must carry a `name`; that is its label in the viewer. A missing
   `query` opens the tool with the deployment's default query, `""` opens it
   blank. The query is the tool's own URL query and is not parsed by the server.
+- Any member may carry a `name`, its label in the viewer. A screen member
+  without one shows its screen's title; name it when two screens in the
+  sidebar share a title.
 - No member may appear twice. Two screen members are the same when their
   screen and macros are (the viewer's own macros such as `theme` do not count);
   two tool members when their tool and query are. `name` never counts.

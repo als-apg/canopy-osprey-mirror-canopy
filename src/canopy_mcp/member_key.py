@@ -2,7 +2,7 @@
 
 A member is one of two persisted shapes::
 
-    {"screen": "<category>/<id>", "macros"?: {"<name>": "<value>", ...}}
+    {"screen": "<category>/<id>", "macros"?: {"<name>": "<value>", ...}, "name"?: "<label>"}
     {"tool": "<tool id>", "query"?: "<opaque>", "name"?: "<label>"}
 
 Its key is a string of its own grammar, never a viewer tab key:
