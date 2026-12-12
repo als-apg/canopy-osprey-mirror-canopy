@@ -155,8 +155,10 @@ MAX_RECENT_MANY_OP_BYTES = 48 * 1024
 log = logging.getLogger(__name__)
 
 _COLLECTION_KEYS = frozenset({"id", "name", "description", "members", "layout", "default", "updated"})
-_SCREEN_KEYS = frozenset({"screen", "macros"})
-_TOOL_KEYS = frozenset({"tool", "query", "name"})
+# Keys every member kind may carry; ``name`` is the member's label, never part of its key.
+_MEMBER_KEYS = frozenset({"name"})
+_SCREEN_KEYS = _MEMBER_KEYS | {"screen", "macros"}
+_TOOL_KEYS = _MEMBER_KEYS | {"tool", "query"}
 _SCREENS_PREFIX = "screens/"
 
 
@@ -266,9 +268,7 @@ def _tool_member(member: Mapping[str, Any], where: str, source: str) -> dict:
             out["query"] = check_query(member["query"])
         except InvalidValue as exc:
             raise InvalidCollection(f"{where}.query: {exc} (MAX_QUERY_BYTES)") from None
-    if "name" in member:
-        out["name"] = _name(member["name"], f"{where}.name")
-    elif source == FACILITY:
+    if "name" not in member and source == FACILITY:
         raise InvalidCollection(f"{where}: every tool member of a facility collection carries a name")
     return out
 
@@ -289,6 +289,8 @@ def _members(raw: Any, source: str, listed: frozenset[str] | None) -> list[dict]
         clean = (
             _screen_member(member, where, source, listed) if "screen" in member else _tool_member(member, where, source)
         )
+        if "name" in member:
+            clean["name"] = _name(member["name"], f"{where}.name")
         try:
             key = member_key(clean)
         except InvalidMember as exc:

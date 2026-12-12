@@ -146,6 +146,20 @@ def test_list_skips_a_bad_facility_file_and_the_state_file(client: TestClient, f
     assert [c["ref"] for c in listed] == ["facility:good"]
 
 
+def test_named_screen_members_reach_the_listed_and_stored_collections(client: TestClient, facility: Path) -> None:
+    # The same title in two sets: the member name is what tells the sidebar rows apart.
+    named = [
+        {"screen": "library/sr/OpsLauncher", "name": "Storage ring launcher"},
+        {"screen": "library/bts/OpsLauncher", "name": "BTS launcher"},
+    ]
+    _write(facility, "launchers.json", _collection("Launchers", named))
+    assert _create(client, "mine", _collection("Mine", [{**DRAFT, "name": "  My draft  "}])).status_code == 201
+    listed = {c["ref"]: c["members"] for c in client.get("/collections").json()["collections"]}
+    assert listed == {"facility:launchers": named, "personal:mine": [{**DRAFT, "name": "My draft"}]}
+    pinned = _op(client, {"op": "pin", "member": named[1]})
+    assert pinned.status_code == 200 and pinned.json()["pinned"] == [named[1]]
+
+
 def test_no_facility_dir_configured_lists_personal_only(drafts: Path) -> None:
     s = Settings(drafts_dir=drafts, viewer_dist=FIXTURE_DIST)
     with TestClient(create_app(s, startup_hooks=[])) as c:

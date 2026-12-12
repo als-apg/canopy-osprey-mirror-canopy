@@ -108,6 +108,27 @@ def test_a_personal_collection_may_name_drafts_and_unnamed_tools() -> None:
     assert out["members"] == PERSONAL_DOC["members"]
 
 
+def test_a_screen_member_carries_a_name_cleaned_by_the_name_rule() -> None:
+    # Two sets each ship an OpsLauncher with the same title; the names tell them apart.
+    members = [
+        {"screen": "library/sr/OpsLauncher", "name": "  Storage ring launcher  "},
+        {"screen": "library/bts/OpsLauncher", "macros": {"S": "1"}, "name": "BTS launcher"},
+    ]
+    out = validate_collection(facility(members=members, layout={"tabs": [0, 1]}), source="facility")
+    assert out["members"] == [
+        {"screen": "library/sr/OpsLauncher", "name": "Storage ring launcher"},
+        {"screen": "library/bts/OpsLauncher", "macros": {"S": "1"}, "name": "BTS launcher"},
+    ]
+
+
+@pytest.mark.parametrize("kind", [{"screen": "library/a"}, {"tool": "trace"}], ids=["screen", "tool"])
+@pytest.mark.parametrize(
+    "bad", ["", "   ", "x" * 121, "a\nb", 3, None], ids=["empty", "blank", "long", "control", "int", "null"]
+)
+def test_a_member_name_follows_the_name_rule_on_every_kind(kind, bad) -> None:
+    refused(personal(members=[{**kind, "name": bad}]), r"members\[0\]\.name")
+
+
 def test_a_facility_file_may_leave_out_id_and_updated() -> None:
     doc = facility()
     del doc["id"], doc["updated"]
@@ -222,7 +243,6 @@ def test_members_must_be_an_array() -> None:
         ({"screen": "library/.a"}, "screen id"),
         ({"screen": "library/a/../b"}, "screen id"),
         ({"screen": "drafts/a.b"}, "screen id"),
-        ({"screen": "library/a", "name": "x"}, "unknown key"),
         ({"screen": "library/a", "macros": []}, "macros must be an object"),
         ({"screen": "library/a", "macros": {"A": 1}}, "must be a string"),
         ({"tool": "fft"}, "tool must be one of"),
@@ -290,9 +310,10 @@ def test_a_malformed_tool_query_within_the_limit_passes() -> None:
         [{"screen": "library/a", "macros": {"X": "1", "theme": "dark"}}, {"screen": "library/a", "macros": {"X": "1"}}],
         [{"screen": "library/a", "macros": {}}, {"screen": "library/a"}],
         [{"tool": "trace", "query": "q", "name": "One"}, {"tool": "trace", "query": "q", "name": "Two"}],
+        [{"screen": "library/a", "name": "One"}, {"screen": "library/a", "name": "Two"}],
         [{"tool": "trace"}, {"tool": "trace"}],
     ],
-    ids=["same-screen", "reserved-macro-dropped", "empty-macros", "name-excluded", "bare-tool"],
+    ids=["same-screen", "reserved-macro-dropped", "empty-macros", "name-excluded", "screen-name-excluded", "bare-tool"],
 )
 def test_duplicate_member_keys_are_refused(members) -> None:
     refused(personal(members=members), "duplicates member_key")
