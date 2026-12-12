@@ -5,7 +5,8 @@ A port of the rule in the runtime's ``collectPVs`` (``canopy-screen-runtime``
 that full-matches :data:`CHANNEL_KEY`, at any depth, except under
 :data:`SKIPPED_PROPS`; nothing for a node the renderer does not mount as a
 widget (an ``embedded-display``, an ``unknown-widget`` or a type outside
-:data:`MAPPED_TYPES`). The screen walk, the semantic check and the lint's PV
+:data:`MAPPED_TYPES`). :func:`written_channels` is the part of it a control
+writes. The screen walk, the semantic check and the lint's PV
 pass read it from here, so they agree on what a node subscribes to. The channel
 prefixes, action types and write-capable types every walk and check compares
 against are defined here too, once.
@@ -90,6 +91,10 @@ WRITE_CAPABLE_TYPES: frozenset[str] = frozenset(
         "pv-scrollbar",
     }
 )
+#: Channel keys a write-capable widget only reads, at any depth: a button shows
+#: its state, alarm border and disconnected look from ``readbackPV``, and a click
+#: never writes it.
+READ_ONLY_CHANNEL_KEYS = frozenset({"readbackPV"})
 _RENDERER_NATIVE_TYPES = frozenset({"absolute-canvas", EMBED_TYPE})
 
 # Prop keys that name a PV channel, at any depth (JS `^(...)$`, so fullmatch).
@@ -123,6 +128,19 @@ def iter_channels(ntype: Any, props: Any) -> Iterator[tuple[Path, str]]:
     for key, value in props.items():
         if key not in SKIPPED_PROPS:
             yield from _walk(value, key, (key,))
+
+
+def written_channels(ntype: Any, props: Any) -> Iterator[tuple[Path, str]]:
+    """``(path under props, string)`` for every channel a node can write, in document order.
+
+    A write-capable widget writes each of its channels (:func:`iter_channels`) but
+    those under a key of :data:`READ_ONLY_CHANNEL_KEYS`. Nothing for any other type.
+    """
+    if not isinstance(ntype, str) or ntype not in WRITE_CAPABLE_TYPES:
+        return
+    for path, name in iter_channels(ntype, props):
+        if not any(isinstance(step, str) and step in READ_ONLY_CHANNEL_KEYS for step in path):
+            yield path, name
 
 
 def hover_channels(props: Any) -> Iterator[tuple[Path, str]]:

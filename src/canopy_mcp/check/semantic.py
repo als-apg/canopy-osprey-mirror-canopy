@@ -47,7 +47,7 @@ from canopy_mcp.channels import (
     FORMULA_PREFIX,
     WRITE_PV_ACTION,
     WRITE_CAPABLE_TYPES,
-    iter_channels,
+    written_channels,
 )
 from canopy_mcp.check.findings import Finding, node_id, pointer
 
@@ -266,7 +266,7 @@ def _node_checks(path: Path, node: dict[str, Any], relay_on: bool = False) -> li
     out: list[Finding] = []
 
     if isinstance(ntype, str) and ntype in WRITE_CAPABLE_TYPES:
-        if relay_on and any(is_machine_channel(c) for _, c in iter_channels(ntype, props)):
+        if relay_on and any(is_machine_channel(c) for _, c in written_channels(ntype, props)):
             code, message = "writes_to_machine", f"'{ntype}' writes to the machine"
         else:
             code, message = (
