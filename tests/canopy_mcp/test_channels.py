@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 
 from canopy_mcp import channels
-from canopy_mcp.channels import EMBED_TYPE, UNKNOWN_TYPE, iter_channels, written_channels
+from canopy_mcp.channels import (
+    EMBED_TYPE,
+    UNKNOWN_TYPE,
+    iter_channels,
+    written_channels,
+)
 
 SRC = Path(channels.__file__).parent
 

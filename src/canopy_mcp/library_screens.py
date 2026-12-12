@@ -22,13 +22,7 @@ from typing import Any, TypedDict
 from collections.abc import Iterator, Collection
 
 from canopy_mcp.store import ID_PATTERN, DraftStore
-from canopy_mcp.screens import (
-    visits,
-    props_of,
-    has_macro,
-    substitute,
-    is_unresolved,
-)
+from canopy_mcp.screens import visits, props_of, has_macro, substitute, is_unresolved
 from canopy_mcp.channels import (
     LOC_PREFIX,
     CHANNEL_KEY,
