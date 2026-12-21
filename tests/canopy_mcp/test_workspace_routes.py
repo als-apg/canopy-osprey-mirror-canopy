@@ -54,6 +54,12 @@ def _app(tmp_path: Path, workspace: bool = True):
 
 
 def _body_bytes(request: dict[str, Any]) -> bytes | None:
+    if "rawBody" in request:
+        raw = request["rawBody"].encode("utf-8")
+        if "padTo" in request:
+            assert len(raw) <= request["padTo"], "the fixture's body is already over its padTo"
+            raw += b" " * (request["padTo"] - len(raw))
+        return raw
     if "body" not in request:
         return None
     body = request["body"]
@@ -257,6 +263,7 @@ def test_workspace_routes_accept_no_commands(tmp_path: Path):
         "/workspace/active",
         "/workspace/events",
         "/workspace/active/{window_id}/result",
+        "/workspace/active/{window_id}/record",
     }
     app = _app(tmp_path)
     commands = {"commands": [{"cmd": "close_all", "args": {}}]}
@@ -276,6 +283,7 @@ def test_workspace_routes_accept_no_commands(tmp_path: Path):
         ("DELETE", "active?window=w-A"),
         ("GET", "events?window=w-A"),
         ("POST", "active/w-A/result"),
+        ("POST", "active/w-A/record?id=r-e1-1"),
     ],
 )
 @pytest.mark.parametrize("site", ["cross-site", "same-site", " Cross-Site "])
@@ -306,6 +314,7 @@ def test_workspace_routes_answer_405_with_allow(tmp_path: Path):
             ("POST", "active", "PUT, DELETE"),
             ("POST", "events?window=w-A", "GET"),
             ("GET", "active/w-A/result", "POST"),
+            ("GET", "active/w-A/record?id=r-e1-1", "POST"),
         ):
             r = client.request(method, _url(path))
             assert r.status_code == 405, (method, path)
@@ -325,6 +334,31 @@ def test_workspace_routes_refuse_bad_bodies(tmp_path: Path):
         big = b'{"windowId":"w-A"' + b" " * MAX_BODY_BYTES + b"}"
         r = client.put(_url("active"), content=big, headers={"Content-Type": "application/json"})
         assert (r.status_code, r.json()["code"]) == (413, "too_large")
+
+
+async def test_workspace_routes_record_answer_is_json_and_reaches_the_read_unchanged(tmp_path: Path):
+    hub = hubs._hub = Hub(epoch="e1")
+    hub.claim("w-A", 41, True, _state("$sample"))
+    stream = hub.connect("w-A")
+    assert stream is not None
+    reading = asyncio.create_task(hub.read_record())
+    await asyncio.sleep(0)
+    assert stream.drain()[-1] == {"event": "read_record", "data": {"id": "r-e1-1"}}
+    app = _app(tmp_path)
+    text = '{"unit":"\u00b5A","value":5e-7}'.encode()
+    url = _url("active/w-A/record?id=r-e1-1")
+    plain = Exchange(app, "POST", url, None, text)
+    plain.scope["headers"] = [h for h in plain.scope["headers"] if h[0] != b"content-type"]
+    plain.scope["headers"].append((b"content-type", b"text/plain"))
+    # Exchange starts its request at once; the media type is set before the task first runs.
+    await plain.until()
+    assert (plain.status, plain.json()["code"]) == (415, "unsupported_media_type")
+    await plain.close()
+    answer = Exchange(app, "POST", url, None, text)
+    await answer.until()
+    assert answer.status == 204, answer.text
+    await answer.close()
+    assert await asyncio.wait_for(reading, 1) == {"record": text}
 
 
 def test_workspace_routes_stream_without_window_is_204(tmp_path: Path):
@@ -437,6 +471,6 @@ def test_workspace_routes_opt_in_off_registers_nothing(tmp_path: Path):
     app = _app(tmp_path, workspace=False)
     assert not [r for r in app.routes if getattr(r, "path", "").startswith("/workspace")]
     with TestClient(app) as client:
-        for path in ("", "/", "/claim", "/active", "/events?window=w-A", "/active/w-A/result"):
+        for path in ("", "/", "/claim", "/active", "/events?window=w-A", "/active/w-A/result", "/active/w-A/record"):
             for method in ("GET", "POST", "PUT", "DELETE"):
                 assert client.request(method, f"/workspace{path}").status_code == 404, (method, path)

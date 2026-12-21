@@ -1,0 +1,259 @@
+"""The packaged screen record schema is a valid JSON Schema and accepts a full record.
+
+``canopy_mcp/data/screen-record.schema.json`` is a byte copy of canopy-screen-runtime's
+``packages/runtime/src/record/screen-record.schema.json``. These tests fail when the copy is not a valid draft
+2020-12 schema, when it refuses the sample record below (every widget and channel shape the record has), or when it
+accepts records the schema exists to refuse. When ``CANOPY_SCHEMA_SIBLINGS`` names the runtime checkout, the copy is
+also compared byte for byte with its original; without it that test is skipped.
+"""
+
+import os
+import copy
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from canopy_mcp.screen_record import SCHEMA_PATH, validator, load_schema, record_errors
+
+SIBLINGS_ENV = "CANOPY_SCHEMA_SIBLINGS"
+ORIGINAL = "packages/runtime/src/record/screen-record.schema.json"
+
+RECORD = {
+    "format": "canopy-screen-record",
+    "version": 1,
+    "origin": "window",
+    "status": "drawn",
+    "valueSource": "live",
+    "target": {"label": "Production", "binding": "prod"},
+    "screen": {
+        "category": "library",
+        "id": "sr/rf-overview",
+        "rev": "3f2a9c1",
+        "title": "RF overview",
+        "macros": {"SECTOR": "01"},
+        "source": {"type": "bob-converter", "sourceFile": "sr/rf_overview.bob"},
+    },
+    "openedAt": "2026-12-21T16:00:00.000Z",
+    "capturedAt": "2026-12-21T16:05:12.345Z",
+    "view": {"tabs": {"#tabs": 1}},
+    "widgets": [
+        {"key": "#tabs", "nodeId": "tabs", "type": "pv-tabs", "parent": None, "channels": []},
+        {
+            "key": "#freq",
+            "nodeId": "freq",
+            "type": "pv-text-input",
+            "parent": "#tabs",
+            "rules": [{"prop": "visible", "arm": None}],
+            "channels": [
+                {
+                    "prop": "pv",
+                    "name": "SR01:RF:FREQ:SP",
+                    "local": False,
+                    "write": "setpoint",
+                    "connected": True,
+                    "kind": "scalar",
+                    "raw": 499.642,
+                    "display": "499.642 MHz",
+                    "opened": 499.64,
+                    "units": "MHz",
+                    "severity": "NO_ALARM",
+                    "limits": {"low": 499, "high": 500},
+                }
+            ],
+        },
+        {
+            "key": "#mode",
+            "nodeId": "mode",
+            "type": "pv-enum-combobox",
+            "parent": "#tabs",
+            "channels": [
+                {
+                    "prop": "pv",
+                    "name": "SR01:RF:MODE",
+                    "local": False,
+                    "write": "setpoint",
+                    "connected": True,
+                    "kind": "enum",
+                    "raw": 2,
+                    "display": "Tracking",
+                    "opened": 1,
+                }
+            ],
+        },
+        {
+            "key": "#trip",
+            "nodeId": "trip",
+            "type": "pv-button",
+            "parent": None,
+            "channels": [
+                {
+                    "prop": "pv",
+                    "name": "SR01:RF:STAT",
+                    "local": False,
+                    "write": "command",
+                    "bit": 3,
+                    "connected": True,
+                    "kind": "scalar",
+                    "raw": "NaN",
+                    "display": "NaN",
+                    "opened": "Infinity",
+                }
+            ],
+        },
+        {
+            "key": "#note",
+            "nodeId": "note",
+            "type": "pv-label",
+            "parent": None,
+            "channels": [
+                {
+                    "prop": "pv",
+                    "name": "loc://note",
+                    "local": True,
+                    "write": None,
+                    "connected": True,
+                    "kind": "string",
+                    "raw": "conditioning",
+                    "display": "conditioning",
+                    "opened": "",
+                }
+            ],
+        },
+        {
+            "key": "#cav",
+            "nodeId": "cav",
+            "type": "embedded-screen",
+            "parent": None,
+            "screenRef": "sr/rf-cavity",
+            "channels": [],
+        },
+        {
+            "key": "/5:cav#volts",
+            "nodeId": "volts",
+            "type": "pv-waveform-plot",
+            "parent": "#cav",
+            "channels": [
+                {
+                    "prop": "pv",
+                    "name": "SR01:RF:CAV1:WF",
+                    "local": False,
+                    "write": None,
+                    "connected": True,
+                    "kind": "waveform",
+                    "shape": [1024],
+                },
+                {
+                    "prop": "xPv",
+                    "name": "SR01:RF:CAV1:IMG",
+                    "local": False,
+                    "write": None,
+                    "connected": True,
+                    "kind": "image",
+                    "shape": [480, 640],
+                },
+                {
+                    "prop": "statusPv",
+                    "name": "SR01:RF:CAV1:OFF",
+                    "local": False,
+                    "write": None,
+                    "connected": False,
+                    "kind": "scalar",
+                },
+                {
+                    "prop": "labelPv",
+                    "name": "SR01:RF:CAV1:NEW",
+                    "local": False,
+                    "write": None,
+                    "connected": None,
+                    "kind": None,
+                },
+            ],
+        },
+    ],
+    "writes": [
+        {
+            "at": "2026-12-21T16:02:00.000Z",
+            "channel": "SR01:RF:FREQ:SP",
+            "old": 499.64,
+            "new": 499.642,
+            "outcome": "confirmed",
+        },
+        {
+            "at": "2026-12-21T16:03:00Z",
+            "channel": "SR01:RF:STAT",
+            "old": None,
+            "new": 8,
+            "outcome": "unconfirmed",
+            "via": "restore:entry-42",
+        },
+    ],
+    "truncated": None,
+}
+
+
+def test_packaged_schema_is_valid_draft_2020_12() -> None:
+    schema = load_schema()
+    assert SCHEMA_PATH.is_file()
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert schema["$id"] == "urn:canopy:screen-record:1"
+    Draft202012Validator.check_schema(schema)
+
+
+def test_schema_accepts_the_sample_record() -> None:
+    assert record_errors(RECORD) == []
+    assert validator().is_valid(RECORD)
+
+
+def test_schema_accepts_a_truncated_record() -> None:
+    record = copy.deepcopy(RECORD)
+    record["truncated"] = {"maxBytes": 4096, "stages": [1, 3], "droppedWidgets": 2, "droppedWrites": 0}
+    assert record_errors(record) == []
+
+
+def _without(field: str) -> dict:
+    record = copy.deepcopy(RECORD)
+    del record[field]
+    return record
+
+
+def _changed(path: tuple, value: object) -> dict:
+    record = copy.deepcopy(RECORD)
+    target = record
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = value
+    return record
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(_without("widgets"), id="missing-widgets"),
+        pytest.param(_changed(("format",), "canopy-screen"), id="wrong-format"),
+        pytest.param(_changed(("version",), 2), id="wrong-version"),
+        pytest.param(_changed(("extra",), True), id="unknown-field"),
+        pytest.param(_changed(("widgets", 1, "key"), "freq"), id="key-without-hash"),
+        pytest.param(_changed(("widgets", 6, "channels", 2, "raw"), 1), id="raw-on-disconnected-channel"),
+        pytest.param(
+            _changed(("truncated",), {"maxBytes": 0, "stages": [], "droppedWidgets": 0, "droppedWrites": 0}),
+            id="empty-truncation",
+        ),
+        pytest.param([], id="not-an-object"),
+    ],
+)
+def test_schema_refuses_a_broken_record(record: object) -> None:
+    errors = record_errors(record)
+    assert errors
+    assert all(isinstance(error, str) and ": " in error for error in errors)
+
+
+def test_packaged_schema_is_a_byte_copy_of_the_runtime_original() -> None:
+    raw = os.environ.get(SIBLINGS_ENV, "").strip()
+    if not raw:
+        pytest.skip(f"{SIBLINGS_ENV} not set; sibling checkouts unavailable")
+    roots = [Path(part) for part in raw.split(os.pathsep) if part.strip()]
+    originals = [root / ORIGINAL for root in roots if (root / ORIGINAL).is_file()]
+    assert originals, f"no {ORIGINAL} under any root in {SIBLINGS_ENV}={roots}"
+    for original in originals:
+        assert original.read_bytes() == SCHEMA_PATH.read_bytes(), f"the packaged schema differs from {original}"

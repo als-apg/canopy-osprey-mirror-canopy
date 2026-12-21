@@ -7,23 +7,29 @@ test is skipped without either) and ``CANOPY_VIEWER_DIST`` naming a built
 ``create_app`` the deployment runs) on a free loopback port, serving a copy of
 ``fixtures/drafts`` -- one hand-written 4-widget screen, ``live/status``.
 
-Two checks, in the order an agent meets them:
+Four checks, in the order an agent meets them:
 
 * Playwright opens ``/embed/drafts/live/status``: the screen root renders, the
   ``AppHeader`` chrome (a ``<header>`` with an "All screens" link) does not, and
   every request and WebSocket the page opens stays on the server's origin.
 * An MCP client calls the ``screenshot`` tool over streamable HTTP: a PNG comes
   back in under 5 s, with ``pv`` reported as ``connected`` or ``disconnected``.
+* ``get_screen_record`` captures the screen headlessly and its pages read back a
+  record the schema accepts.
+* Captures with and without the record read, interleaved, differ in their medians by
+  no more than the spread of the same run (``perf``).
 
 The embed URL is printed (``pytest -s`` shows it) for the manual check.
 """
 
 import os
 import sys
+import json
 import time
 import base64
 import shutil
 import socket
+import statistics
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +41,12 @@ from fastmcp import Client
 from mcp.types import ImageContent
 from playwright.async_api import async_playwright
 
+from canopy_mcp.browser import Browser
+from canopy_mcp.screen_record import record_errors
+from canopy_mcp.tools.screenshot import capture
+
+from .test_screen_record_tool import reassemble
+
 pytestmark = pytest.mark.live
 
 HERE = Path(__file__).parent
@@ -44,6 +56,9 @@ HOST = "127.0.0.1"
 BUDGET_S = 5.0
 STARTUP_TIMEOUT_S = 60.0
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Interleaved captures per arm of the timing comparison, after WARMUP captures.
+TIMING_RUNS = 12
+WARMUP = 2
 
 # The launcher: the deployed ASGI app, told where it listens so the screenshot
 # browser loads this server's own viewer routes.
@@ -171,3 +186,51 @@ async def test_screenshot_tool_returns_png_under_five_seconds(server: str) -> No
     assert info.get("pv") in ("connected", "disconnected"), info
     assert info.get("width", 0) > 0 and info.get("height", 0) > 0, info
     assert elapsed < BUDGET_S, f"screenshot took {elapsed:.3f} s (budget {BUDGET_S} s)"
+
+
+async def test_get_screen_record_captures_a_schema_valid_record(server: str) -> None:
+    async with Client(f"{server}/mcp") as client:
+
+        async def call(args: dict) -> dict:
+            result = await client.call_tool("get_screen_record", args)
+            (block,) = result.content
+            return json.loads(block.text)
+
+        first = await call({"ref": DRAFT_ID})
+        assert first["available"] is True, first
+        capture_id = first["capture"]["id"]
+        record, names, _ = await reassemble(lambda args: call({"capture": capture_id, **args}), first)
+
+    assert record_errors(record) == []
+    assert record["origin"] == "headless" and record["screen"]["id"] == DRAFT_ID
+    assert record["widgets"] and names
+
+
+def _spread(samples: list[float]) -> float:
+    """The interquartile range of ``samples``."""
+    q1, _, q3 = statistics.quantiles(samples, n=4)
+    return q3 - q1
+
+
+@pytest.mark.perf
+async def test_the_record_read_costs_less_than_the_spread_of_a_capture(server: str) -> None:
+    token_file = os.environ.get("CANOPY_ACCESS_TOKEN_FILE")
+    token = Path(token_file).read_text().strip() if token_file else None
+    browser = Browser(server, access_token=token)
+    timings: dict[bool, list[float]] = {True: [], False: []}
+    try:
+        for _ in range(WARMUP):
+            await capture(browser, DRAFT_ID)
+        for run in range(TIMING_RUNS):
+            for read_record in (True, False) if run % 2 == 0 else (False, True):
+                start = time.perf_counter()
+                _, info = await capture(browser, DRAFT_ID, read_record=read_record)
+                timings[read_record].append(time.perf_counter() - start)
+                assert ("recordBytes" in info) is read_record
+    finally:
+        await browser.stop()
+
+    cost = statistics.median(timings[True]) - statistics.median(timings[False])
+    spread = max(_spread(timings[True]), _spread(timings[False]))
+    print(f"\nrecord read: median cost {cost * 1000:.1f} ms, spread {spread * 1000:.1f} ms")
+    assert cost <= spread, f"the record read costs {cost * 1000:.1f} ms, above the spread {spread * 1000:.1f} ms"

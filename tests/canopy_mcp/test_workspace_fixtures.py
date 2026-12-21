@@ -120,14 +120,16 @@ SCENARIOS = {
     "stale-state-hub",
     "stale-state-viewer",
 }
-ROUTES = {"config", "claim", "report", "goodbye", "events", "result"}
+ROUTES = {"config", "claim", "report", "goodbye", "events", "result", "record"}
 ACTORS = {"window:A", "window:B", "agent", "clock"}
 ACTIONS = {
-    "window": {"claim", "report", "goodbye", "connect", "receive", "disconnect", "result"},
-    "agent": {"get_workspace", "set_workspace"},
+    "window": {"claim", "report", "goodbye", "connect", "receive", "disconnect", "result", "answer"},
+    "agent": {"get_workspace", "set_workspace", "read_record", "read_result"},
     "clock": {"advance"},
 }
 STATE_TOKENS = {"$sample", "$empty"}
+READ_REASONS = {"no_window", "window_hidden", "not_a_screen", "screen_failed", "no_answer"}
+MAX_RECORD_BYTES = 1048576
 STATE_KEYS = {"tabs", "active", "layout", "zoom", "instances", "toolMru", "labels"}
 BODY_KEYS = {"windowId", "seq", "shown", "state", "truncated"}
 TAB_KEYS = {"key", "kind", "canBack", "canForward"}
@@ -688,6 +690,12 @@ def _check_step(where: str, step: dict) -> None:
                 assert r["reason"] in REJECTION_REASONS
     if step["do"] == "get_workspace" and "protocol" in step["expect"]:
         assert step["expect"]["protocol"] == 1
+    if step["do"] == "answer":
+        assert isinstance(step["id"], str), where
+        assert ("record" in step) != ("reject" in step), where
+    if step["do"] == "read_result":
+        assert set(step["expect"]) in ({"record"}, {"reason"}), where
+        assert step["expect"].get("reason", "no_answer") in READ_REASONS, where
 
 
 def test_workspace_fixtures_scenarios_are_the_planned_set():
@@ -787,6 +795,28 @@ def test_workspace_fixtures_config_advertises_protocol_1_only_with_the_opt_in():
     assert on and on[0]["expect"]["body"]["workspace"] == {"path": "workspace", "protocol": 1}
     off = [c for c in cases if not c["optIn"]]
     assert {c["expect"]["status"] for c in off if c["request"]["path"] != "/config.json"} == {404}
+
+
+def test_workspace_fixtures_record_route_carries_raw_bodies_and_every_answer_outcome():
+    cases = ROUTE_DOCS["record"]["cases"]
+    pairs = {(c["expect"]["status"], c["expect"].get("body", {}).get("code")) for c in cases}
+    assert {(204, None), (403, "cross_site"), (409, "not_asked"), (413, "too_large"), (422, "invalid_answer")} <= pairs
+    for case in cases:
+        request = case["request"]
+        assert request["method"] == "POST" and "body" not in request, case["name"]
+        assert request["path"].startswith("active/") and "/record?id=" in request["path"], case["name"]
+        if "padTo" in request:
+            assert request["padTo"] == MAX_RECORD_BYTES + 1 and case["expect"]["status"] == 413
+        else:
+            assert len(request.get("rawBody", "").encode("utf-8")) <= MAX_RECORD_BYTES
+        # Every read a case starts is waited for, so no case leaves one open.
+        steps = case["setup"] + case.get("then", [])
+        assert sum(s["do"] == "read_record" for s in steps) == sum(s["do"] == "read_result" for s in steps)
+    # The record a window answers with carries a non-ASCII unit and an exponent JSON would rewrite.
+    records = {c["request"]["rawBody"] for c in cases if c["expect"]["status"] == 204 and "rawBody" in c["request"]}
+    assert any(not r.isascii() and "5e-7" in r for r in records)
+    reasons = {s["expect"].get("reason") for c in cases for s in c.get("then", []) if s["do"] == "read_result"}
+    assert {"not_a_screen", "screen_failed", "no_answer"} <= reasons
 
 
 def test_workspace_fixtures_route_file_bodies_resolve():

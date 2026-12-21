@@ -25,6 +25,7 @@ READ_TOOLS = [
     "search_pvs",
     "read_pv",
     "screenshot",
+    "get_screen_record",
     "list_collections",
 ]
 

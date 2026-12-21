@@ -51,8 +51,9 @@ from canopy_mcp.workspace_routes import (
 __all__ = ["CAPABILITIES", "library_config", "mount_library"]
 
 # What the event stream's ``hello`` advertises: the ``manifest`` and ``collections`` events
-# (:mod:`canopy_mcp.workspace_routes`) and ``/drafts/manifest.json?view=tree``.
-CAPABILITIES = ("manifest-events", "collections-events", "manifest-tree-view")
+# (:mod:`canopy_mcp.workspace_routes`), ``/drafts/manifest.json?view=tree`` and the window
+# read (``read_record`` events answered on the record route).
+CAPABILITIES = ("manifest-events", "collections-events", "manifest-tree-view", "record")
 
 
 def _manifest_changed(rev: str) -> None:

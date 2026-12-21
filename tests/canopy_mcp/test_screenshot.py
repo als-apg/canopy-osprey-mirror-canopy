@@ -9,10 +9,12 @@ one they fail (a skip would hide a broken gate). They serve a stub viewer build
 through the real app on a real port, because Chromium has to fetch the page
 over HTTP. The stub stands in for the viewer: it exposes
 ``window.__canopy.pvStatus`` and a screen root, and takes the status it
-settles on from the ``STATUS`` macro so each test can pick it.
+settles on from the ``STATUS`` macro so each test can pick it. With the
+``RECORD`` macro it also publishes ``window.__canopy.screenRecord``.
 """
 
 import sys
+import json
 import time
 import socket
 import threading
@@ -31,12 +33,15 @@ from canopy_mcp.png import PNG_SIGNATURE, png_size
 from canopy_mcp.tools import screenshot as screenshot_module
 from canopy_mcp.config import Settings
 from canopy_mcp.browser import Browser, BrowserNotStarted, get_browser, browser_hook
+from canopy_mcp.screen_record import record_errors
 from tests.canopy_mcp.test_png import decode_png, encode_png
 from canopy_mcp.tools.screenshot import (
     STRIP_ROWS,
+    RECORD_MAX_BYTES,
     SETTLE_TIMEOUT_S,
     STRIP_MIN_PIXELS,
     NOT_RENDERED_NOTE,
+    INLINE_RECORD_BYTES,
     NAVIGATION_TIMEOUT_MS,
     _shoot,
     capture,
@@ -44,6 +49,7 @@ from canopy_mcp.tools.screenshot import (
     embed_url,
     viewport_for,
     rendered_state,
+    settle_and_read,
 )
 
 ROOT_W, ROOT_H = 240, 120
@@ -57,6 +63,82 @@ PLAIN_INDEX = """<!doctype html>
   <body style="margin:0"><div id="root"></div></body>
 </html>
 """
+
+# The record texts the stub page answers with, in the compact form the viewer writes: a
+# non-ASCII unit and a value JSON.stringify writes as 5e-7 (Python would write 5e-07), so only
+# text passed on unchanged compares equal. ``__ORIGIN__`` becomes the origin the page is asked for.
+DRAWN_RECORD = (
+    '{"format":"canopy-screen-record","version":1,"origin":"__ORIGIN__","status":"drawn",'
+    '"valueSource":"mock","target":null,"screen":{"category":"drafts","id":"area/view","rev":null,'
+    '"title":"Area","macros":{"STATUS":"mock"},"source":null},"openedAt":"2026-12-21T10:00:00.000Z",'
+    '"capturedAt":"2026-12-21T10:00:01.000Z","view":{"tabs":{}},"widgets":[{"key":"#gauge",'
+    '"nodeId":"gauge","type":"text-update","parent":null,"channels":[{"prop":"pv",'
+    '"name":"SR:BEAM:CURRENT","local":false,"write":null,"connected":true,"kind":"scalar",'
+    '"raw":5e-7,"display":"5e-7 \u00b5A","opened":5e-7,"units":"\u00b5A"}]}],"writes":[],'
+    '"truncated":null}'
+)
+UNFINISHED_RECORD = (
+    '{"format":"canopy-screen-record","version":1,"origin":"__ORIGIN__","status":"unfinished",'
+    '"valueSource":"mock","target":null,"screen":{"category":"drafts","id":"area/view","rev":null,'
+    '"title":"Area \u00b0C","macros":{"STATUS":"mock"},"source":null},'
+    '"openedAt":"2026-12-21T10:00:00.000Z","capturedAt":"2026-12-21T10:00:01.000Z",'
+    '"view":{"tabs":{}},"widgets":[],"writes":[],"truncated":null}'
+)
+BIG_WIDGETS = 400
+
+# RECORD: yes (DRAWN_RECORD, or UNFINISHED_RECORD while the screen is loading), big (a record of
+# BIG_WIDGETS widgets, its inline copy cut by dropping widgets from the end and marked), throw.
+# Without RECORD the page publishes no screenRecord, as an older viewer build.
+RECORD_SCRIPT = (
+    """
+      const recordMode = query.get('RECORD');
+      const DRAWN = """
+    + json.dumps(DRAWN_RECORD)
+    + """;
+      const UNFINISHED = """
+    + json.dumps(UNFINISHED_RECORD)
+    + """;
+      const bytes = (text) => new TextEncoder().encode(text).length;
+      const bigRecord = (origin) => {
+        const widgets = [];
+        for (let i = 0; i < """
+    + str(BIG_WIDGETS)
+    + """; i += 1) {
+          widgets.push({ key: '#w' + i, nodeId: 'w' + i, type: 'text-update', parent: null, channels: [
+            { prop: 'pv', name: 'SR:BPM' + i + ':X', local: false, write: null, connected: true,
+              kind: 'scalar', raw: 5e-7 * i, display: (5e-7 * i) + ' \u00b5m', opened: 5e-7 * i, units: '\u00b5m' }] });
+        }
+        return { format: 'canopy-screen-record', version: 1, origin, status: 'drawn', valueSource: 'mock',
+          target: null, screen: { category: 'drafts', id: 'area/view', rev: null, title: 'Area', macros: {},
+          source: null }, openedAt: '2026-12-21T10:00:00.000Z', capturedAt: '2026-12-21T10:00:01.000Z',
+          view: { tabs: {} }, widgets, writes: [], truncated: null };
+      };
+      const cut = (record, maxBytes) => {
+        const out = JSON.parse(JSON.stringify(record));
+        let dropped = 0;
+        while (bytes(JSON.stringify(out)) > maxBytes && out.widgets.length) {
+          out.widgets.pop();
+          dropped += 1;
+          out.truncated = { maxBytes, stages: [6], droppedWidgets: dropped, droppedWrites: 0 };
+        }
+        return JSON.stringify(out);
+      };
+      if (recordMode) {
+        window.__canopy.screenRecord = (options = {}) => {
+          if (recordMode === 'throw') throw new Error('no record');
+          const origin = options.origin || 'window';
+          if (recordMode === 'big') {
+            const record = bigRecord(origin);
+            const out = { full: cut(record, options.maxBytes || 1048576) };
+            if (options.inlineBytes) out.inline = cut(record, options.inlineBytes);
+            return out;
+          }
+          const text = (window.__canopy.screenStatus === 'loading' ? UNFINISHED : DRAWN).replace('__ORIGIN__', origin);
+          return options.inlineBytes ? { full: text, inline: text } : { full: text };
+        };
+      }
+"""
+)
 
 STUB_INDEX = f"""<!doctype html>
 <html lang="en">
@@ -80,6 +162,7 @@ STUB_INDEX = f"""<!doctype html>
           window.__canopy.screenStatus = screen;
         }}, {SCREEN_DRAWN_MS});
       }}
+{RECORD_SCRIPT}
     </script>
   </body>
 </html>
@@ -520,6 +603,149 @@ async def test_the_tool_says_in_words_when_the_screen_was_not_drawn(
     assert (NOT_RENDERED_NOTE in texts) is noted
     assert len(texts) == (2 if noted else 1)
     assert "call screenshot again" in NOT_RENDERED_NOTE
+
+
+# --- The screen record -----------------------------------------------------------
+
+
+def _expected(template: str) -> str:
+    return template.replace("__ORIGIN__", "headless")
+
+
+async def test_capture_returns_the_page_record_byte_equal(stub_browser: Browser) -> None:
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn", "RECORD": "yes"})
+    record = info.pop("record")
+    text = _expected(DRAWN_RECORD)
+    assert record == {"full": text, "inline": text}
+    assert "5e-7" in record["full"] and "\u00b5A" in record["full"]
+    assert info == {
+        "width": ROOT_W,
+        "height": ROOT_H,
+        "pv": "disconnected",
+        "rendered": True,
+        "recordBytes": len(text.encode("utf-8")),
+    }
+    assert info["recordBytes"] > len(text)  # counted in bytes, not characters
+    parsed = json.loads(record["full"])
+    assert record_errors(parsed) == []
+    assert parsed["origin"] == "headless"
+
+
+async def test_a_page_without_a_record_function_gives_no_record(stub_browser: Browser) -> None:
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn"})
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
+
+
+async def test_a_record_read_that_throws_gives_no_record_and_no_error(stub_browser: Browser) -> None:
+    data, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn", "RECORD": "throw"})
+    assert data.startswith(PNG_SIGNATURE)
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
+
+
+async def test_an_unfinished_screen_returns_an_unfinished_record(stub_browser: Browser) -> None:
+    _, info = await capture(
+        stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "never", "RECORD": "yes"}, settle_timeout_s=0.5
+    )
+    assert info["rendered"] is False
+    record = info["record"]
+    assert record["inline"] == _expected(UNFINISHED_RECORD)
+    parsed = json.loads(record["inline"])
+    assert parsed["status"] == "unfinished" and parsed["widgets"] == []
+    assert record_errors(parsed) == []
+
+
+async def test_a_record_above_the_inline_bound_arrives_cut_and_marked(stub_browser: Browser) -> None:
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn", "RECORD": "big"})
+    record = info["record"]
+    full, inline = json.loads(record["full"]), json.loads(record["inline"])
+    assert info["recordBytes"] == len(record["full"].encode("utf-8")) > INLINE_RECORD_BYTES
+    assert info["recordBytes"] <= RECORD_MAX_BYTES
+    assert full["truncated"] is None and len(full["widgets"]) == BIG_WIDGETS
+    assert len(record["inline"].encode("utf-8")) <= INLINE_RECORD_BYTES
+    assert inline["truncated"]["maxBytes"] == INLINE_RECORD_BYTES
+    assert inline["truncated"]["droppedWidgets"] == BIG_WIDGETS - len(inline["widgets"]) > 0
+    assert record_errors(full) == [] and record_errors(inline) == []
+
+
+async def test_the_record_switch_off_reads_no_record(stub_browser: Browser) -> None:
+    _, info = await capture(
+        stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn", "RECORD": "yes"}, read_record=False
+    )
+    assert info == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
+
+
+class _CountingPage:
+    """A page that answers every evaluation and records the scripts it was given."""
+
+    def __init__(self, answer: dict) -> None:
+        self.answer, self.calls = answer, []
+
+    async def evaluate(self, script: str, arg: object = None) -> object:
+        self.calls.append((script, arg))
+        return self.answer if len(self.calls) > 1 else None
+
+
+async def test_one_settle_wait_and_one_read_per_capture() -> None:
+    answer = {"pv": "mock", "screen": "drawn", "record": {"full": "{}", "inline": "{}"}}
+    page = _CountingPage(answer)
+    assert await settle_and_read(page, settle_timeout_s=0.25) == answer
+    assert len(page.calls) == 2
+    (settle, settle_arg), (_, read_arg) = page.calls
+    assert "deadline" in settle and settle_arg["timeoutMs"] == 250
+    assert read_arg == {
+        "record": {"maxBytes": RECORD_MAX_BYTES, "inlineBytes": INLINE_RECORD_BYTES, "origin": "headless"}
+    }
+
+    page = _CountingPage(answer)
+    await settle_and_read(page, read_record=False)
+    assert len(page.calls) == 2 and page.calls[1][1] == {"record": None}
+
+
+async def test_capture_settles_once(stub_browser: Browser, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    real = screenshot_module.settle_and_read
+
+    async def counting(page, **kwargs):
+        calls.append(kwargs)
+        return await real(page, **kwargs)
+
+    monkeypatch.setattr(screenshot_module, "settle_and_read", counting)
+    _, info = await capture(stub_browser, "area/view", {"STATUS": "mock", "SCREEN": "drawn", "RECORD": "yes"})
+    assert len(calls) == 1 and "record" in info
+
+
+@pytest.mark.parametrize("rendered", [True, False])
+async def test_the_tool_returns_the_inline_record_as_its_own_block(
+    rendered: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = DRAWN_RECORD if rendered else UNFINISHED_RECORD
+    full = _expected(template)
+    inline = full
+
+    async def fake_capture(browser, draft_id, macros=None, **kwargs):
+        info = {"width": 1, "height": 1, "pv": "disconnected", "rendered": rendered}
+        info["recordBytes"] = len(full.encode("utf-8"))
+        info["record"] = {"full": full, "inline": inline}
+        return PNG_SIGNATURE, info
+
+    monkeypatch.setattr(screenshot_module, "get_settings", lambda: _settings(tmp_path, None))
+    monkeypatch.setattr(screenshot_module, "get_browser", lambda: object())
+    monkeypatch.setattr(screenshot_module, "capture", fake_capture)
+
+    result = await screenshot_module.screenshot("area/view")
+
+    assert result.structured_content == {
+        "width": 1,
+        "height": 1,
+        "pv": "disconnected",
+        "rendered": rendered,
+        "recordBytes": len(full.encode("utf-8")),
+    }
+    texts = [block.text for block in result.content if isinstance(block, TextContent)]
+    assert inline in texts  # unchanged, as its own block
+    assert texts.count(inline) == 1  # the record never rides in the info as well
+    assert (NOT_RENDERED_NOTE in texts) is (not rendered)
+    assert len(texts) == (3 if not rendered else 2)
 
 
 async def test_page_without_canopy_hook_falls_back_to_full_page(fixture_server: _Server) -> None:
