@@ -6,19 +6,19 @@ from pathlib import Path
 import pytest
 
 from canopy_mcp import captures as captures_module
+from canopy_mcp.tools import screenshot as screenshot_module
+from canopy_mcp.config import Settings
 from canopy_mcp.captures import (
-    CAPTURE_ID_RE,
     IMAGE_NAME,
+    RECORD_NAME,
+    CAPTURE_ID_RE,
     MAX_FILE_BYTES,
     MAX_FILE_CAPTURES,
     MAX_MEMORY_CAPTURES,
-    RECORD_NAME,
     CaptureStore,
     UnknownCapture,
     get_capture_store,
 )
-from canopy_mcp.config import Settings
-from canopy_mcp.tools import screenshot as screenshot_module
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 # Spacing, key order, escapes and non-ASCII text a re-encoding would change.

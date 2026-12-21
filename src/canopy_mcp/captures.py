@@ -19,13 +19,13 @@ built from it, so no id names a file outside the directory.
 
 import os
 import re
-import secrets
 import shutil
+import secrets
 import threading
+from typing import Any
+from pathlib import Path
 from collections import OrderedDict
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 
 from canopy_mcp.store import DIR_MODE, lock_root, make_dirs, write_atomic
 

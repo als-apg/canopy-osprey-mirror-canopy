@@ -33,6 +33,7 @@ from canopy_mcp.png import PNG_SIGNATURE, png_size
 from canopy_mcp.tools import screenshot as screenshot_module
 from canopy_mcp.config import Settings
 from canopy_mcp.browser import Browser, BrowserNotStarted, get_browser, browser_hook
+from canopy_mcp.captures import CAPTURE_ID_RE
 from canopy_mcp.screen_record import record_errors
 from tests.canopy_mcp.test_png import decode_png, encode_png
 from canopy_mcp.tools.screenshot import (
@@ -734,7 +735,12 @@ async def test_the_tool_returns_the_inline_record_as_its_own_block(
 
     result = await screenshot_module.screenshot("area/view")
 
-    assert result.structured_content == {
+    info = dict(result.structured_content)
+    # Without a captures directory the record is held in memory: an id, no paths.
+    held = info.pop("capture")
+    assert set(held) == {"id"}
+    assert CAPTURE_ID_RE.fullmatch(held["id"])
+    assert info == {
         "width": 1,
         "height": 1,
         "pv": "disconnected",
