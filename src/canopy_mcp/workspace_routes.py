@@ -15,7 +15,7 @@ Paths are relative to :data:`WORKSPACE_PATH`, the path ``config.json`` advertise
   report (:meth:`~canopy_mcp.workspace.Hub.report`), ``204``.
 - ``DELETE active?window=<id>``: goodbye, no body, ``204`` whoever sends it.
 - ``GET events?window=<id>``: the active window's event stream (server-sent events
-  ``hello``, ``batch``, ``inactive`` and a ``: ping`` comment every
+  ``hello``, ``batch``, ``read_record``, ``inactive`` and a ``: ping`` comment every
   :data:`PING_S` seconds); ``204`` for any other window, so its EventSource stops.
   One stream per window: a new one ends the old. ``hello`` also carries
   ``capabilities``, the names of what this server does beyond protocol 1 (a
@@ -29,6 +29,15 @@ Paths are relative to :data:`WORKSPACE_PATH`, the path ``config.json`` advertise
 - ``POST active/{windowId}/result`` ``{batch, seq, state, results, truncated?}``:
   the one result of a batch the window holds
   (:meth:`~canopy_mcp.workspace.Hub.post_result`), ``204``.
+- ``POST active/{windowId}/record?id=<read id>``: the answer to a ``read_record``
+  event (capability ``record``; :meth:`~canopy_mcp.workspace.Hub.answer_record`),
+  ``204``. The body is the record text, ``application/json`` of at most
+  :data:`~canopy_mcp.workspace.MAX_RECORD_BYTES` bytes, handed on as received and
+  never parsed here. With ``&reject=not_a_screen`` or ``&reject=screen_failed`` the
+  window answers that it has no record, and sends no body. ``409 not_asked`` for an
+  answer the hub did not ask that window for under that id (a second one, a late
+  one, another window's), ``422 invalid_answer`` for an empty body, a body beside a
+  rejection or an unknown rejection.
 
 There is no route that accepts commands: a batch reaches the hub only from the
 ``set_workspace`` MCP tool, in process.
@@ -37,7 +46,7 @@ Every route, the event stream included, first refuses a ``Sec-Fetch-Site`` that 
 present and neither ``same-origin`` nor ``none`` with ``403 cross_site``, before it
 reads the body or touches the hub (the rule the views and collections writes apply;
 it is what protects the hub when no access token is configured). A body is JSON of
-at most :data:`MAX_BODY_BYTES` (``413 too_large``, ``415`` for another media type,
+at most :data:`MAX_BODY_BYTES` (the record answer: its own bound; ``413 too_large``, ``415`` for another media type,
 ``400 invalid_json``); a hub refusal is its :class:`~canopy_mcp.workspace.WorkspaceError`
 code and status. Errors are ``{code, detail}`` with ``Cache-Control: no-cache``.
 
@@ -72,7 +81,14 @@ from canopy_mcp.http import (
     refuse_cross_site,
     code_detail_response,
 )
-from canopy_mcp.workspace import Hub, Stream, StreamEnded, WorkspaceError, get_hub
+from canopy_mcp.workspace import (
+    MAX_RECORD_BYTES,
+    Hub,
+    Stream,
+    StreamEnded,
+    WorkspaceError,
+    get_hub,
+)
 
 # The path config.json advertises for these routes.
 WORKSPACE_PATH = "workspace"
@@ -229,12 +245,34 @@ def build_workspace_routes(capabilities: tuple[str, ...] = ()) -> list[Route]:
             return _refused(exc)
         return _no_content()
 
+    async def record(request: Request) -> Response:
+        if (refused := _cross_site(request)) is not None:
+            return refused
+        if request.method != "POST":
+            return _not_allowed("POST")
+        rejection = request.query_params.get("reject")
+        body: bytes | None = None
+        if rejection is None:
+            if not is_json_request(request):
+                return code_detail_response(415, "unsupported_media_type", "Content-Type must be application/json")
+            body = await read_capped_body(request, MAX_RECORD_BYTES)
+            if body is None:
+                return code_detail_response(413, "too_large", f"the body exceeds {MAX_RECORD_BYTES} bytes")
+        elif await read_capped_body(request, 0) != b"":
+            return _refused(WorkspaceError("invalid_answer", "a rejection carries no body"))
+        try:
+            get_hub().answer_record(request.path_params["window_id"], request.query_params.get("id"), body, rejection)
+        except WorkspaceError as exc:
+            return _refused(exc)
+        return _no_content()
+
     base = f"/{WORKSPACE_PATH}"
     return [
         Route(f"{base}/claim", claim, methods=ALL_METHODS),
         Route(f"{base}/active", active, methods=ALL_METHODS),
         Route(f"{base}/events", events, methods=ALL_METHODS),
         Route(f"{base}/active/{{window_id}}/result", result, methods=ALL_METHODS),
+        Route(f"{base}/active/{{window_id}}/record", record, methods=ALL_METHODS),
     ]
 
 

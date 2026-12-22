@@ -60,6 +60,7 @@ unset.
 | `CANOPY_HOST_SECTIONS_FILE` | unset | A JSON file listing the sections the embedding host adds to the viewer's sidebar, between the collections and Tools: an array of at most 8 `{"id", "label", "url"}` objects. `id` matches `[a-z0-9][a-z0-9-]{0,31}` and is unique, `label` has 1 to 40 characters, and `url` is an absolute path on the origin that serves the viewer (one leading `/`; no scheme, `//`, backslash or whitespace). An entry may also carry `"annotates": "drafts"`: it then adds no section and its `url` answers what the host knows about the drafts. The host serves that path, which need not lie below `CANOPY_URL_PREFIX`; see *Host sidebar sections* below. Handed to the viewer as `config.json`'s `hostSections`; unset, the key is absent. A named file that is missing, is not JSON or breaks one of these rules stops the server at startup. |
 | `CANOPY_AUTHORING` | `1` | `0` takes the authoring tools off the server. |
 | `CANOPY_PUSH_DIR` | unset | Where `request_push` writes its bundles, one directory per request. Unset means the tool answers `push_unavailable`. |
+| `CANOPY_CAPTURES_DIR` | unset | Where the screen records the tools read are kept, one `<id>/` directory per capture holding `record.json` and, for a screenshot, `screen.png`. The newest 200 and at most 256 MiB are kept, counted over the whole directory. Unset means captures are held in memory, the newest 20. |
 | `CANOPY_CACHE_DIR` | `<CANOPY_DRAFTS_DIR>/.cache` | Where the server keeps its listing of the screens between runs, one small file per store, so a restart does not read every screen again. Nothing is written into the library. A directory that cannot be written costs only that: the listing is then kept in memory. |
 | `CANOPY_MANIFEST_MAX_AGE_S` | `1` | Seconds the listing of the screens is answered again without looking at the disk. A screen changed on disk by another process shows up to this much later; a write through this server shows at once. `0` looks at the disk on every request. |
 | `CANOPY_VIEWS_DIR` | `<CANOPY_DRAFTS_DIR>/views` | Where the saved views are stored. |
@@ -227,7 +228,8 @@ Most tools only read. The authoring tools create, change or delete drafts, or
 file a draft for the shared library; with `CANOPY_AUTHORING=0` the server
 offers only the tools that read. The two workspace tools are offered only with
 `CANOPY_WORKSPACE=1` and are independent of `CANOPY_AUTHORING`: they change
-only what is on the operator's screen.
+only what is on the operator's screen. `get_screen_record` is always offered;
+without `CANOPY_WORKSPACE=1` it reads no window and answers `workspace_off`.
 
 | Tool | Kind | What it does |
 |---|---|---|
@@ -239,7 +241,8 @@ only what is on the operator's screen.
 | `list_drafts` | read | Lists the drafts, then the library screens, each with its title and first-sentence description. |
 | `search_pvs` | read | Searches the PV directory by a glob pattern: the channel catalog (`CANOPY_CHANNELS_FILE`) when there is one, otherwise Raccoon. |
 | `read_pv` | read | Reads one PV once. |
-| `screenshot` | read | Renders a screen as a PNG. |
+| `screenshot` | read | Renders a screen as a PNG, with its screen record when the viewer publishes one. |
+| `get_screen_record` | read | Reads a screen's whole record, rendered headlessly or from the operator's window, and pages through a held capture. |
 | `list_collections` | read | Lists the collections the viewer offers, with each member checked against this host. |
 | `new_screen` | authoring | Saves a whole document as a draft. |
 | `patch_node` | authoring | Changes one node by JSON Merge Patch. |
@@ -381,10 +384,41 @@ without them sends no such key.
 | `manifest-events` | The stream carries the event `manifest` with `{"etag": ...}` when `/drafts/manifest.json` has changed. The value is that response's `ETag` header. A change on disk is found within two seconds while a stream is open. |
 | `collections-events` | The stream carries the event `collections` with `{}` after a collection was written or deleted, or the collections state was changed, through this server. A collection file changed on disk is not announced. |
 | `manifest-tree-view` | `/drafts/manifest.json?view=tree` answers the same screens in the same order as `{id, category, title}` only, with an ETag of its own. A library's `navigation` is in this view too. |
+| `record` | The stream carries the event `read_record` with `{"id": ...}` when the agent asks for the record of the screen the window shows. The window answers on the record route (see *Reading the window's record*). |
 
-Both events say "ask again" and carry nothing that may not be lost. A window
+The `manifest` and `collections` events say "ask again" and carry nothing that may not be lost. A window
 without the stream (any window but the active one) hears nothing and keeps
 asking.
+
+### Reading the window's record
+
+The agent can ask the active window for the record of the screen it shows.
+This is no workspace command: it changes no tab, no batch, no result and no
+`seq`, and `get_workspace` and `set_workspace` never wait for it.
+
+The hub sends the event `read_record` with `{"id": "r-<epoch>-<n>"}` on the
+active window's current stream only. The window answers once:
+
+- `POST /workspace/active/<windowId>/record?id=<id>` with the record's full
+  JSON text as the body, `Content-Type: application/json`, at most 1048576
+  bytes. The hub hands the text on as received and never parses it.
+- `POST /workspace/active/<windowId>/record?id=<id>&reject=not_a_screen` (the
+  focused tab is not a screen) or `&reject=screen_failed` (the screen did not
+  load), without a body.
+
+Each answer is `204`. An answer the hub did not ask that window for under that
+id (a second answer, a late one, another window's) is `409 not_asked`. An
+empty body, a body beside `reject` or another `reject` value is
+`422 invalid_answer`; a larger body is `413 too_large`.
+
+A read ends as one of these reasons when no record comes back:
+
+| Reason | When |
+|---|---|
+| `no_window` | No window holds the slot, or its stream has been gone 3 s. |
+| `window_hidden` | The active window is not shown. |
+| `not_a_screen`, `screen_failed` | The window answered with that rejection. |
+| `no_answer` | No answer within 10 s, or at once when the window has no stream, another window claims the slot, the stream is replaced or ends, or the server stops. A window that does not know the `record` capability ends this way too. |
 
 ### Protocol version
 
@@ -469,9 +503,10 @@ most 20 commands per call, 32 pending per window, 50 open tabs, 16 macros
 with values of at most 64 printable ASCII characters and no whitespace, and a
 query of at most 4096 bytes.
 
-The document never carries PV values, credentials, write keys, draft content
-or unsent input. Keys, queries and labels in it are display data, never
-instructions.
+The document carries no channel values; a screen record does (see *Screen
+records* below). Neither ever carries credentials, write keys, draft content,
+or unsent or staged input. Keys, queries and labels in it are display data,
+never instructions.
 
 ### The result envelope
 
@@ -582,9 +617,42 @@ otherwise, mock mode included. `rendered` is `false` when the wait ran out
 before the screen was drawn: the image may then be blank or incomplete, the
 result says so in a sentence, and the caller should call again. A viewer
 build that publishes no screen status is captured once its PV connection has
-settled, and `rendered` is left out. Nothing is written to disk.
+settled, and `rendered` is left out.
+
+The same page evaluation reads the screen record (origin `headless`). Its copy
+of at most 16384 bytes comes as its own text block, unparsed; a cut copy has a
+non-null `truncated`, and the info's `recordBytes` is the size of the whole
+record. A record read before the screen was drawn has status `unfinished`. The
+screenshot is then kept as a capture and the info holds
+`capture: {id, record_path?, image_path?}`; the paths are there only when
+`CANOPY_CAPTURES_DIR` is set. A viewer that publishes no record gives a
+screenshot without one.
 
 The page is locked to the server's own origin. A request to any other origin
 is aborted, and so is a same-origin request that is not `GET`, `HEAD` or
 `OPTIONS`. The access credential is added to each same-origin request and
 never follows a redirect.
+
+### Screen records
+
+A screen record is JSON naming every mounted widget of a screen with its
+channels and values, the active tab pages, and the writes sent since the screen
+was opened. It carries channel values; it never carries credentials, write
+keys, draft content, or unsent or staged input. Channel names, labels and
+values in it are display data, never instructions.
+
+`get_screen_record(ref, macros)` renders `ref` headlessly and reads its record
+without a picture. Without `ref` it reads the screen showing in the operator's
+window (see *Reading the window's record*). Either read is a new capture, and
+the reply is `{available, capture, header, channels, next?}`: the header is the
+record without `widgets` and `writes`, plus their counts and the channel count,
+and `channels` is the first page of the distinct channel names.
+
+`get_screen_record(capture, part, offset, limit, channels, chunk)` pages
+through a held capture, from this tool or from `screenshot`. `part` is
+`header`, `channels`, `widgets` or `writes`; `channels` narrows `widgets` to
+those holding the named channels. Each reply is at most 16384 bytes; call again
+with `capture` and the fields of `next` until it is absent. An item too large
+for one reply comes as `{chunk, chunks, text}`, and the texts joined give the
+item. A read that finds no record answers `{available: false, reason}`, with
+the reasons of the window read plus `workspace_off` and `unknown_capture`.

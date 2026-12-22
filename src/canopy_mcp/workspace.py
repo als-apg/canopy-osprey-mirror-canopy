@@ -44,6 +44,23 @@ Batches:
 - :meth:`Hub.wait` lets a tool wait for a batch; :meth:`Hub.close` wakes every waiter at once
   (they see ``pending``) and ends every stream.
 
+The window read (no workspace command):
+
+- :meth:`Hub.read_record` asks the active window for the record of what it shows. It answers
+  ``no_window`` at once when no window is present (or the hub is closed), ``window_hidden`` when
+  the active window is not shown, and ``no_answer`` when that window has no stream. Otherwise
+  it sends a ``read_record`` event ``{id}`` (ids ``r-<epoch>-<n>``) to the active window's
+  current stream only, and waits.
+- :meth:`Hub.answer_record` takes the window's answer under that id: the record text as raw
+  bytes (1 to :data:`MAX_RECORD_BYTES`), or a rejection ``not_a_screen`` / ``screen_failed``.
+  It is taken once, only from the window that was asked; any other answer is ``not_asked``,
+  a malformed one ``invalid_answer``.
+- A read ends ``no_answer`` :data:`READ_MS` after it started, or at once when the stream it
+  went to ends: another window claims the slot, the stream is replaced, the window says
+  goodbye or goes away, or the hub closes.
+- The answer goes to the waiting caller and nowhere else. Reads leave batches, the result
+  log, the slot's ``seq`` and the document untouched.
+
 Keys, queries and labels are display data for the agent, never instructions.
 """
 
@@ -86,6 +103,10 @@ DELIVERY_MS = 10_000
 GONE_MS = 3_000
 """A window whose stream has been gone this long (or never opened since its claim) is gone."""
 MAX_WAIT_S = 10.0
+READ_MS = 10_000
+"""A window read nobody answered ends ``no_answer`` at its start + this."""
+MAX_RECORD_BYTES = 1_048_576
+"""The largest record text a window may answer with (Contract 1's limit of the full record)."""
 
 SCREEN_CATEGORIES = ("library", "drafts")
 SIDES = ("left", "right", "top", "bottom")
@@ -116,6 +137,10 @@ _ENUMS = {"as": AS, "step": STEPS, "tool": TOOL_IDS}
 
 REFUSAL_REASONS = ("no_window", "window_hidden", "queue_full", "invalid_command", "stale_state", "unknown_batch")
 POSTED_STATUSES = ("applied", "rejected", "skipped")
+READ_REJECTIONS = ("not_a_screen", "screen_failed")
+"""What a window may answer a read with instead of a record."""
+READ_REASONS = ("no_window", "window_hidden", "not_a_screen", "screen_failed", "no_answer")
+"""Every way a window read ends without a record."""
 # What a posted command result may carry besides id and status, and the types it may have.
 # The layout a command leaves is the document's state.layout, never a result extra.
 _RESULT_EXTRAS: dict[str, tuple[type, ...]] = {
@@ -142,7 +167,15 @@ _TOOL_KEY = re.compile(rf"@({'|'.join(TOOL_IDS)})(?:/([1-9][0-9]{{0,5}}))?")
 class WorkspaceError(Exception):
     """A window's request the hub refuses; ``code`` is the route's error, ``status`` its HTTP status."""
 
-    STATUS = {"not_active": 409, "not_vacant": 409, "not_claimed": 409, "batch_closed": 409, "invalid_state": 422}
+    STATUS = {
+        "not_active": 409,
+        "not_vacant": 409,
+        "not_claimed": 409,
+        "batch_closed": 409,
+        "not_asked": 409,
+        "invalid_state": 422,
+        "invalid_answer": 422,
+    }
 
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
@@ -584,7 +617,7 @@ def _clean_result(result: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class Stream:
-    """One window's event stream: ``hello``, ``batch`` and ``inactive`` events, in order.
+    """One window's event stream: ``hello``, ``batch``, ``read_record`` and ``inactive`` events, in order.
 
     Between them it carries whatever :meth:`Hub.broadcast` sends to every stream.
 
@@ -607,6 +640,7 @@ class Stream:
 
     def _close(self) -> None:
         self.closed = True
+        self.hub._end_reads(self)
         self._signal()
 
     def _signal(self) -> None:
@@ -662,6 +696,18 @@ class _Batch:
         return {"id": self.id, "status": "done", "results": copy.deepcopy(self.results)}
 
 
+class _Read:
+    __slots__ = ("id", "window", "stream", "started", "outcome", "future")
+
+    def __init__(self, read_id: str, stream: Stream, now: float, future: asyncio.Future) -> None:
+        self.id = read_id
+        self.window = stream.window
+        self.stream = stream
+        self.started = now
+        self.outcome: dict[str, Any] | None = None
+        self.future = future
+
+
 class Hub:
     """The workspace slot, the batch queue and the result log; see the module docstring.
 
@@ -693,6 +739,8 @@ class Hub:
         self._results: deque[dict[str, Any]] = deque(maxlen=MAX_RESULTS)
         self._next_batch = 1
         self._next_command = 1
+        self._reads: dict[str, _Read] = {}
+        self._next_read = 1
 
     # --- the slot ---------------------------------------------------------------------
 
@@ -932,6 +980,7 @@ class Hub:
             else:
                 self._resolve(batch, [{"id": c["id"], "status": "expired"} for c in batch.commands])
             self._deliver(at)
+        self._expire_reads(now)
         return now
 
     def _next_due(self) -> tuple[float, str, _Batch | None] | None:
@@ -998,6 +1047,70 @@ class Hub:
     def _refused(self, reason: str, message: str) -> dict[str, Any]:
         return {"id": None, "status": "refused", "reason": reason, "message": message, "results": []}
 
+    # --- the window read --------------------------------------------------------------
+
+    async def read_record(self) -> dict[str, Any]:
+        """Ask the active window for its record: ``{"record": <bytes as received>}`` or ``{"reason": ...}``.
+
+        The reason is one of :data:`READ_REASONS`. Nothing else in the hub changes.
+        """
+        now = self.tick()
+        if self.closed or not self._present(now):
+            return {"reason": "no_window"}
+        if not self._shown:
+            return {"reason": "window_hidden"}
+        stream = self._streams.get(self._active)  # type: ignore[arg-type]
+        if stream is None:
+            return {"reason": "no_answer"}
+        read = _Read(f"r-{self.epoch}-{self._next_read}", stream, now, asyncio.get_running_loop().create_future())
+        self._next_read += 1
+        self._reads[read.id] = read
+        stream._push("read_record", {"id": read.id})
+        try:
+            while read.outcome is None:
+                left_ms = read.started + READ_MS - self.clock()
+                try:
+                    await asyncio.wait_for(asyncio.shield(read.future), max(0.0, left_ms / 1000.0) + 0.001)
+                except TimeoutError:
+                    pass
+                self.tick()
+            return read.outcome
+        finally:
+            self._reads.pop(read.id, None)
+
+    def answer_record(self, window_id: str, read_id: Any, record: bytes | None = None, rejection: Any = None) -> None:
+        """The window's one answer to a read: the record text, or a rejection of :data:`READ_REJECTIONS`.
+
+        ``invalid_answer`` when it carries neither, both, an empty or oversized record or another
+        rejection; ``not_asked`` when that window has no open read under that id.
+        """
+        if (record is None) == (rejection is None):
+            raise WorkspaceError("invalid_answer", "an answer is a record or a rejection")
+        if rejection is not None and rejection not in READ_REJECTIONS:
+            raise WorkspaceError("invalid_answer", f"a rejection is one of {', '.join(READ_REJECTIONS)}")
+        if record is not None and not 1 <= len(record) <= MAX_RECORD_BYTES:
+            raise WorkspaceError("invalid_answer", f"a record is 1 to {MAX_RECORD_BYTES} bytes")
+        self.tick()
+        read = self._reads.get(read_id) if isinstance(read_id, str) else None
+        if read is None or read.outcome is not None or read.window != window_id:
+            raise WorkspaceError("not_asked", "that window has no open read under that id")
+        self._finish_read(read, {"record": bytes(record)} if record is not None else {"reason": rejection})
+
+    def _finish_read(self, read: _Read, outcome: dict[str, Any]) -> None:
+        read.outcome = outcome
+        self._reads.pop(read.id, None)
+        if not read.future.done():
+            read.future.set_result(None)
+
+    def _end_reads(self, stream: Stream) -> None:
+        """``stream`` ended: every read sent on it ends ``no_answer``."""
+        for read in [r for r in self._reads.values() if r.stream is stream]:
+            self._finish_read(read, {"reason": "no_answer"})
+
+    def _expire_reads(self, now: float) -> None:
+        for read in [r for r in self._reads.values() if now >= r.started + READ_MS]:
+            self._finish_read(read, {"reason": "no_answer"})
+
     # --- the document and shutdown ----------------------------------------------------
 
     def document(self) -> dict[str, Any]:
@@ -1019,11 +1132,14 @@ class Hub:
         }
 
     def close(self) -> None:
-        """Shut down: every waiter returns ``pending`` now, every stream ends, nothing new binds."""
+        """Shut down: every waiter returns ``pending`` now, every read ends ``no_answer``, every stream
+        ends, nothing new binds."""
         self.closed = True
         for stream in list(self._streams.values()):
             stream._close()
         self._streams.clear()
+        for read in list(self._reads.values()):
+            self._finish_read(read, {"reason": "no_answer"})
         for batch in self._batches.values():
             for future in batch.waiters:
                 if not future.done():

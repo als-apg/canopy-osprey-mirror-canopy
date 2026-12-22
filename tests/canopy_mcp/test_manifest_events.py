@@ -68,7 +68,12 @@ async def test_hello_names_what_the_stream_carries(tmp_path, roots, fresh_hub):
     try:
         hello = stream.events[0]
         assert hello["event"] == "hello"
-        assert hello["data"]["capabilities"] == ["manifest-events", "collections-events", "manifest-tree-view"]
+        assert hello["data"]["capabilities"] == [
+            "manifest-events",
+            "collections-events",
+            "manifest-tree-view",
+            "record",
+        ]
         assert tuple(hello["data"]["capabilities"]) == CAPABILITIES
         # What protocol 1 put there is still there.
         assert {"epoch", "activeWindow", "seq"} <= set(hello["data"])

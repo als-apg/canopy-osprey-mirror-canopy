@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import canopy_mcp.workspace as workspace_module
 from canopy_mcp.layout import (
     LAYOUT_REASONS,
     LayoutRefused,
@@ -76,6 +77,13 @@ def _state(token: Any) -> Any:
     return copy.deepcopy(token)
 
 
+def _outcome(outcome: dict[str, Any]) -> dict[str, Any]:
+    """A read's outcome as the fixtures write it: the record bytes as UTF-8 text."""
+    if "record" in outcome:
+        return {**outcome, "record": outcome["record"].decode("utf-8")}
+    return outcome
+
+
 def matches(expect: Any, actual: Any) -> bool:
     """The fixtures' partial match: named keys recursively, lists element by element, else equality."""
     if isinstance(expect, dict):
@@ -94,6 +102,7 @@ class Replay:
         self.clock = Clock()
         self.hub = Hub(clock=self.clock, epoch="e1", wall=lambda: "2026-10-18T00:00:00.000Z")
         self.streams: dict[str, Stream] = {}
+        self.reads: list[asyncio.Task] = []
 
     def _window(self, actor: str) -> str:
         return "w-" + actor.split(":", 1)[1]
@@ -121,6 +130,13 @@ class Replay:
         if step["actor"] == "agent":
             if do == "get_workspace":
                 return self.hub.document()
+            if do == "read_record":
+                self.reads.append(asyncio.create_task(self.hub.read_record()))
+                await asyncio.sleep(0)  # the read sends its event before the next step
+                return None
+            if do == "read_result":
+                self.hub.tick()
+                return _outcome(await asyncio.wait_for(self.reads.pop(0), 2.0))
             kwargs = {k: step[k] for k in ("base", "batch_id") if k in step}
             return await self.hub.submit(step["commands"], wait_s=step["wait_s"], **kwargs)
         window = self._window(step["actor"])
@@ -146,6 +162,9 @@ class Replay:
             return self._http(
                 lambda: self.hub.post_result(window, step["batch"], step["seq"], _state(step["state"]), step["results"])
             )
+        if do == "answer":
+            record = step["record"].encode("utf-8") if "record" in step else None
+            return self._http(lambda: self.hub.answer_record(window, step["id"], record, step.get("reject")))
         raise AssertionError(f"unknown step {do}")
 
     async def run(self, steps: list[dict[str, Any]], where: str) -> None:
@@ -190,6 +209,10 @@ class Replay:
             return self._http(
                 lambda: self.hub.post_result(window, body["batch"], body["seq"], body["state"], body["results"])
             )
+        if method == "POST" and path.startswith("active/") and path.endswith("/record"):
+            window = path.split("/")[1]
+            raw = request["rawBody"].encode("utf-8") if "rawBody" in request else None
+            return self._http(lambda: self.hub.answer_record(window, query.get("id"), raw, query.get("reject")))
         raise AssertionError(f"no hub call for {method} {path}")
 
 
@@ -695,3 +718,219 @@ def test_workspace_hub_get_hub_is_one_per_process_until_reset():
     second = get_hub()
     assert second is not first and second.epoch != first.epoch
     reset_hub()
+
+
+# --- the window read ------------------------------------------------------------------------
+
+# A record text JSON would not give back byte for byte: a non-ASCII unit and an exponent
+# (json.dumps writes 5e-07 and escapes the unit).
+RECORD_TEXT = '{"format":"canopy-screen-record","widgets":[{"unit":"µm","value":5e-7}]}'.encode()
+
+
+async def _asked(hub: Hub, stream: Stream) -> tuple[asyncio.Task, str]:
+    """A read started on ``hub``; its task and the id the window was sent."""
+    reading = asyncio.create_task(hub.read_record())
+    await asyncio.sleep(0)
+    events = [e for e in stream.drain() if e["event"] == "read_record"]
+    assert len(events) == 1 and set(events[0]["data"]) == {"id"}
+    return reading, events[0]["data"]["id"]
+
+
+async def test_workspace_hub_read_hands_the_record_text_over_byte_for_byte():
+    hub, stream = _ready()
+    stream.drain()
+    reading, read_id = await _asked(hub, stream)
+    assert read_id == "r-e1-1"
+    assert not reading.done()
+    hub.answer_record("w-A", read_id, RECORD_TEXT)
+    outcome = await asyncio.wait_for(reading, 1)
+    assert outcome == {"record": RECORD_TEXT}
+    assert outcome["record"] == RECORD_TEXT and b"5e-7" in outcome["record"] and "µ".encode() in outcome["record"]
+
+
+@pytest.mark.parametrize("rejection", ["not_a_screen", "screen_failed"])
+async def test_workspace_hub_read_ends_with_the_window_rejection(rejection: str):
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    hub.answer_record("w-A", read_id, rejection=rejection)
+    assert await asyncio.wait_for(reading, 1) == {"reason": rejection}
+
+
+async def test_workspace_hub_read_without_a_window_is_no_window():
+    hub = Hub(clock=Clock(), epoch="e1")
+    assert await asyncio.wait_for(hub.read_record(), 1) == {"reason": "no_window"}
+    hub, stream = _ready()
+    hub.close()
+    assert await asyncio.wait_for(hub.read_record(), 1) == {"reason": "no_window"}
+
+
+async def test_workspace_hub_read_of_a_window_gone_three_seconds_is_no_window():
+    clock = Clock()
+    hub, stream = _ready(clock)
+    hub.disconnect(stream)
+    clock.ms += 3000
+    assert await asyncio.wait_for(hub.read_record(), 1) == {"reason": "no_window"}
+
+
+async def test_workspace_hub_read_of_a_hidden_window_is_window_hidden():
+    hub, stream = _ready()
+    hub.report("w-A", 2, False, copy.deepcopy(SAMPLE["state"]))
+    stream.drain()
+    assert await asyncio.wait_for(hub.read_record(), 1) == {"reason": "window_hidden"}
+    assert stream.drain() == []
+
+
+async def test_workspace_hub_read_of_a_window_without_a_stream_is_no_answer_at_once():
+    hub = Hub(clock=Clock(), epoch="e1")
+    hub.claim("w-A", 1, True, copy.deepcopy(SAMPLE["state"]))
+    assert await asyncio.wait_for(hub.read_record(), 1) == {"reason": "no_answer"}
+
+
+async def test_workspace_hub_read_nobody_answers_is_no_answer_after_ten_seconds():
+    clock = Clock()
+    hub, stream = _ready(clock)
+    reading, read_id = await _asked(hub, stream)
+    clock.ms += 9999
+    hub.tick()
+    await asyncio.sleep(0)
+    assert not reading.done()
+    clock.ms += 1
+    hub.tick()
+    assert await asyncio.wait_for(reading, 1) == {"reason": "no_answer"}
+    with pytest.raises(WorkspaceError) as late:
+        hub.answer_record("w-A", read_id, RECORD_TEXT)
+    assert (late.value.code, late.value.status) == ("not_asked", 409)
+
+
+async def test_workspace_hub_read_ends_on_its_own_deadline_in_real_time(monkeypatch):
+    """Nobody ticks the hub here: the waiting read wakes itself at its deadline."""
+    monkeypatch.setattr(workspace_module, "READ_MS", 50)
+    hub, stream = _ready()
+    hub.clock = lambda: time.monotonic() * 1000.0
+    reading, _ = await _asked(hub, stream)
+    assert await asyncio.wait_for(reading, 1) == {"reason": "no_answer"}
+
+
+async def test_workspace_hub_read_takes_one_answer_only_from_the_asked_window():
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    for window, rid in (("w-B", read_id), ("w-A", "r-e1-9"), ("w-A", None), ("w-A", 1)):
+        with pytest.raises(WorkspaceError) as refused:
+            hub.answer_record(window, rid, RECORD_TEXT)
+        assert refused.value.code == "not_asked", (window, rid)
+    assert not reading.done()
+    hub.answer_record("w-A", read_id, RECORD_TEXT)
+    with pytest.raises(WorkspaceError) as second:
+        hub.answer_record("w-A", read_id, b"{}")
+    assert second.value.code == "not_asked"
+    assert await asyncio.wait_for(reading, 1) == {"record": RECORD_TEXT}
+
+
+@pytest.mark.parametrize(
+    ("record", "rejection"),
+    [
+        (None, None),
+        (RECORD_TEXT, "not_a_screen"),
+        (None, "no_window"),
+        (None, "no_answer"),
+        (b"", None),
+        (b" " * (1_048_576 + 1), None),
+    ],
+)
+async def test_workspace_hub_read_refuses_a_malformed_answer_and_stays_open(record, rejection):
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    with pytest.raises(WorkspaceError) as refused:
+        hub.answer_record("w-A", read_id, record, rejection)
+    assert (refused.value.code, refused.value.status) == ("invalid_answer", 422)
+    assert not reading.done()
+    hub.answer_record("w-A", read_id, b" " * 1_048_576)
+    assert len((await asyncio.wait_for(reading, 1))["record"]) == 1_048_576
+
+
+async def test_workspace_hub_read_ends_no_answer_when_another_window_claims():
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    hub.claim("w-B", 1, True, copy.deepcopy(EMPTY))
+    assert await asyncio.wait_for(reading, 1) == {"reason": "no_answer"}
+    with pytest.raises(WorkspaceError):
+        hub.answer_record("w-A", read_id, RECORD_TEXT)
+
+
+@pytest.mark.parametrize("ending", ["replace", "goodbye", "disconnect", "close"])
+async def test_workspace_hub_read_ends_no_answer_when_its_stream_ends(ending: str):
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    if ending == "replace":
+        new = hub.connect("w-A")
+        assert new is not None
+        assert [e["event"] for e in new.drain()] == ["hello"]  # the read is not sent again
+    elif ending == "goodbye":
+        hub.goodbye("w-A")
+    elif ending == "disconnect":
+        hub.disconnect(stream)
+    else:
+        hub.close()
+    assert await asyncio.wait_for(reading, 1) == {"reason": "no_answer"}
+    with pytest.raises(WorkspaceError):
+        hub.answer_record("w-A", read_id, RECORD_TEXT)
+
+
+async def test_workspace_hub_read_goes_only_to_the_active_window_current_stream():
+    hub, old = _ready()
+    stream = hub.connect("w-A")
+    assert stream is not None
+    stream.drain()
+    reading = asyncio.create_task(hub.read_record())
+    await asyncio.sleep(0)
+    assert [e["event"] for e in stream.drain()] == ["read_record"]
+    assert all(e["event"] != "read_record" for e in old.drain())
+    hub.answer_record("w-A", "r-e1-1", rejection="not_a_screen")
+    await asyncio.wait_for(reading, 1)
+
+
+async def test_workspace_hub_read_leaves_the_workspace_and_its_tools_alone():
+    """get_workspace and set_workspace never wait for a read; an answer touches no batch, result or seq."""
+    hub, stream = _ready()
+    stream.drain()
+    before = hub.document()
+    reading, read_id = await _asked(hub, stream)
+    assert hub.document() == before
+    submitting = asyncio.create_task(hub.submit(FOCUS, wait_s=5))
+    await asyncio.sleep(0)
+    batch = [e for e in stream.drain() if e["event"] == "batch"]
+    assert len(batch) == 1
+    hub.post_result("w-A", batch[0]["data"]["batch"], 2, SAMPLE["state"], [{"id": "c-e1-1", "status": "applied"}])
+    done = await asyncio.wait_for(submitting, 1)
+    assert done["batch"]["status"] == "done"
+    assert not reading.done()
+    after_batch = hub.document()
+    hub.answer_record("w-A", read_id, RECORD_TEXT)
+    assert hub.document() == after_batch
+    assert stream.drain() == []
+    outcome = await asyncio.wait_for(reading, 1)
+    assert outcome == {"record": RECORD_TEXT}
+    assert "r-e1-1" not in json.dumps(hub.document())
+
+
+async def test_workspace_hub_read_that_is_cancelled_is_forgotten():
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+    with pytest.raises(WorkspaceError) as refused:
+        hub.answer_record("w-A", read_id, RECORD_TEXT)
+    assert refused.value.code == "not_asked"
+
+
+async def test_workspace_hub_reads_are_independent():
+    hub, stream = _ready()
+    first, first_id = await _asked(hub, stream)
+    second, second_id = await _asked(hub, stream)
+    assert (first_id, second_id) == ("r-e1-1", "r-e1-2")
+    hub.answer_record("w-A", second_id, rejection="screen_failed")
+    assert await asyncio.wait_for(second, 1) == {"reason": "screen_failed"}
+    assert not first.done()
+    hub.answer_record("w-A", first_id, RECORD_TEXT)
+    assert await asyncio.wait_for(first, 1) == {"record": RECORD_TEXT}

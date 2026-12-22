@@ -187,6 +187,10 @@ class Settings(BaseSettings):
     # request, for an administrator to review. Unset means the tool answers
     # ``push_unavailable``.
     push_dir: Path | None = None
+    # Directory the agent tools keep their screen-record captures in, one
+    # ``<id>/`` directory each, the newest 200 and at most 256 MiB counted over
+    # the whole directory. Unset means captures are held in memory, the newest 20.
+    captures_dir: Path | None = None
     # Names (whitespace-separated, compared case-folded) a library path may not
     # use besides the built-in rules, such as the files a deployment's own build
     # leaves out; empty means none. Read the set from ``library_ignored_name_set``.

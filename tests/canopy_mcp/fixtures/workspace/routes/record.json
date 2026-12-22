@@ -1,0 +1,1195 @@
+{
+  "about": [
+    "Route vectors for POST <ws>/active/<windowId>/record?id=<read id>[&reject=<reason>] (capability record): a window's answer to a read_record event.",
+    "Authored in canopy (tests/canopy_mcp/fixtures/workspace/); every other holder keeps a byte-identical copy of the whole directory.",
+    "ASCII-only, no trailing whitespace, exactly one final newline.",
+    "Reading the window is no workspace command: the agent's read sends the active window's current stream the event read_record {id}; ids are r-<epoch>-<n>.",
+    "Steps beyond the scenarios' grammar: agent read_record starts a read and does not wait; agent read_result waits for the oldest read still open and expects {record: <text>} or {reason}; window answer {id, record | reject} answers on this route.",
+    "rawBody is the request body as text, sent as UTF-8 bytes with Content-Type application/json and never JSON-encoded again; padTo: that body followed by spaces up to that many bytes. A request without rawBody sends no body.",
+    "The body is the record's full text, at most 1048576 bytes (413 too_large), handed to the waiting read byte for byte; the hub never parses it. reject is not_a_screen or screen_failed and carries no body.",
+    "409 not_asked: the window has no open read under that id (a second answer, another window, an unknown id, a read already ended). 422 invalid_answer: an empty body, a body beside a rejection, an unknown rejection.",
+    "A read ends no_answer 10000 ms after it started, or at once when its stream ends: another window claims, the stream is replaced, goodbye, the client goes away, the hub closes.",
+    "An answer changes nothing the workspace shows: no batch, no result, no seq."
+  ],
+  "route": "record",
+  "cases": [
+    {
+      "name": "the asked window answers with its record",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 204
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "get_workspace",
+          "expect": {
+            "seq": 41,
+            "pending": [],
+            "results": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "the window shows no screen",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1&reject=not_a_screen"
+      },
+      "expect": {
+        "status": 204
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "not_a_screen"
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "get_workspace",
+          "expect": {
+            "seq": 41,
+            "pending": [],
+            "results": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "the window's screen failed to load",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1&reject=screen_failed"
+      },
+      "expect": {
+        "status": 204
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "screen_failed"
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "get_workspace",
+          "expect": {
+            "seq": 41,
+            "pending": [],
+            "results": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a second answer under the same id",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "another window answers",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-B/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an answer after the read ended no_answer",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "clock",
+          "do": "advance",
+          "ms": 10000
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "no_answer"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an answer under an id the hub never sent",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-2",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "reject": "not_a_screen",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "not_a_screen"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an answer after another window took the slot",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "window:B",
+          "do": "claim",
+          "seq": 1,
+          "shown": true,
+          "state": "$empty",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": "w-A",
+              "epoch": "e1"
+            }
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "no_answer"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an answer after the window's stream was replaced",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "not_asked"
+        }
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "no_answer"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unknown rejection",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1&reject=no_window"
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_answer"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "reject": "screen_failed",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "reason": "screen_failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a rejection with a body",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1&reject=not_a_screen",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_answer"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an empty record",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": ""
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_answer"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a cross-site answer",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "headers": {
+          "Sec-Fetch-Site": "cross-site"
+        },
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+      },
+      "expect": {
+        "status": 403,
+        "body": {
+          "code": "cross_site"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record over 1 MiB",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_record"
+        },
+        {
+          "actor": "window:A",
+          "do": "receive",
+          "expect": {
+            "events": [
+              {
+                "event": "read_record",
+                "data": {
+                  "id": "r-e1-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "active/w-A/record?id=r-e1-1",
+        "rawBody": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+        "padTo": 1048577
+      },
+      "expect": {
+        "status": 413,
+        "body": {
+          "code": "too_large"
+        }
+      },
+      "then": [
+        {
+          "actor": "window:A",
+          "do": "answer",
+          "id": "r-e1-1",
+          "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}",
+          "expect": {
+            "status": 204
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "read_result",
+          "expect": {
+            "record": "{\"format\":\"canopy-screen-record\",\"version\":1,\"widgets\":[{\"channels\":[\"SR:BPM:01:X\"],\"unit\":\"\u00b5m\",\"value\":5e-7}]}"
+          }
+        }
+      ]
+    }
+  ]
+}
