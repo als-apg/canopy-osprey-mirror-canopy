@@ -19,6 +19,7 @@ import time
 import socket
 import threading
 import subprocess
+from typing import Any
 from pathlib import Path
 from collections.abc import Iterator
 
@@ -472,6 +473,11 @@ def _settings(tmp: Path, index: str | None) -> Settings:
     return Settings(drafts_dir=drafts, viewer_dist=_dist(tmp, index), pv_mode="mock")
 
 
+def screenshot_info(result: Any) -> dict[str, Any]:
+    """The info of a screenshot result: its first text block, a JSON object."""
+    return json.loads(next(block.text for block in result.content if isinstance(block, TextContent)))
+
+
 @pytest.fixture(scope="module")
 def stub_server(chromium: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Server]:
     with _Server(_settings(tmp_path_factory.mktemp("stub"), STUB_INDEX), []) as server:
@@ -599,7 +605,7 @@ async def test_the_tool_says_in_words_when_the_screen_was_not_drawn(
 
     result = await screenshot_module.screenshot("area/view")
 
-    assert result.structured_content == info
+    assert screenshot_info(result) == info
     texts = [block.text for block in result.content if isinstance(block, TextContent)]
     assert (NOT_RENDERED_NOTE in texts) is noted
     assert len(texts) == (2 if noted else 1)
@@ -735,7 +741,7 @@ async def test_the_tool_returns_the_inline_record_as_its_own_block(
 
     result = await screenshot_module.screenshot("area/view")
 
-    info = dict(result.structured_content)
+    info = screenshot_info(result)
     # Without a captures directory the record is held in memory: an id, no paths.
     held = info.pop("capture")
     assert set(held) == {"id"}
@@ -752,6 +758,36 @@ async def test_the_tool_returns_the_inline_record_as_its_own_block(
     assert texts.count(inline) == 1  # the record never rides in the info as well
     assert (NOT_RENDERED_NOTE in texts) is (not rendered)
     assert len(texts) == (3 if not rendered else 2)
+
+
+async def test_the_screenshot_answers_over_mcp_without_structured_content_so_its_record_and_note_reach_the_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastmcp import Client
+
+    from canopy_mcp.server import mcp
+
+    inline = _expected(UNFINISHED_RECORD)
+
+    async def fake_capture(browser, draft_id, macros=None, **kwargs):
+        info = {"width": 1, "height": 1, "pv": "disconnected", "rendered": False}
+        info["recordBytes"] = len(inline.encode("utf-8"))
+        info["record"] = {"full": inline, "inline": inline}
+        return PNG_SIGNATURE, info
+
+    monkeypatch.setattr(screenshot_module, "get_settings", lambda: _settings(tmp_path, None))
+    monkeypatch.setattr(screenshot_module, "get_browser", lambda: object())
+    monkeypatch.setattr(screenshot_module, "capture", fake_capture)
+
+    async with Client(mcp) as client:
+        result = await client.call_tool("screenshot", {"id": "area/view"})
+
+    assert result.structured_content is None
+    assert [type(block) for block in result.content] == [ImageContent, TextContent, TextContent, TextContent]
+    info, record, note = (block.text for block in result.content[1:])
+    assert json.loads(info)["rendered"] is False
+    assert record == inline
+    assert note == NOT_RENDERED_NOTE
 
 
 async def test_page_without_canopy_hook_falls_back_to_full_page(fixture_server: _Server) -> None:
@@ -804,11 +840,12 @@ async def test_screenshot_tool_over_mcp_with_lifespan_browser(
             with pytest.raises(ToolError):
                 await client.call_tool("screenshot", {"id": "area/view", "theme": "blue"})
         assert browser.running  # launched by the first call, kept for the next
-        assert themed.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
-        assert drawn.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
+        assert screenshot_info(themed) == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
+        assert screenshot_info(drawn) == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected", "rendered": True}
         images = [block for block in result.content if isinstance(block, ImageContent)]
         assert len(images) == 1 and images[0].mimeType == "image/png"
-        assert result.structured_content == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
+        assert screenshot_info(result) == {"width": ROOT_W, "height": ROOT_H, "pv": "disconnected"}
+        assert result.structured_content is None
     assert not browser.running  # the lifespan exit stopped it
     assert sorted(p.relative_to(drafts) for p in drafts.rglob("*")) == before  # no file written
     with pytest.raises(BrowserNotStarted):

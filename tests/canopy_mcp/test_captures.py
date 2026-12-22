@@ -19,6 +19,7 @@ from canopy_mcp.captures import (
     UnknownCapture,
     get_capture_store,
 )
+from tests.canopy_mcp.test_screenshot import screenshot_info
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 # Spacing, key order, escapes and non-ASCII text a re-encoding would change.
@@ -214,12 +215,12 @@ async def test_the_screenshot_keeps_its_record_and_image_as_files(
 
     result = await screenshot_module.screenshot("area/view")
 
-    held = result.structured_content["capture"]
+    held = screenshot_info(result)["capture"]
     assert CAPTURE_ID_RE.fullmatch(held["id"])
     assert Path(held["record_path"]).read_bytes() == RECORD.encode("utf-8")
     assert Path(held["image_path"]).read_bytes() == PNG
-    assert "record" not in result.structured_content
-    assert result.structured_content["recordBytes"] == len(RECORD.encode("utf-8"))
+    assert "record" not in screenshot_info(result)
+    assert screenshot_info(result)["recordBytes"] == len(RECORD.encode("utf-8"))
 
 
 async def test_the_screenshot_without_a_directory_holds_the_record_in_memory(
@@ -229,7 +230,7 @@ async def test_the_screenshot_without_a_directory_holds_the_record_in_memory(
 
     result = await screenshot_module.screenshot("area/view")
 
-    held = result.structured_content["capture"]
+    held = screenshot_info(result)["capture"]
     assert set(held) == {"id"}
     assert get_capture_store(None).get(held["id"]).record == RECORD
 
@@ -239,7 +240,7 @@ async def test_a_screenshot_without_a_record_has_no_capture(tmp_path: Path, monk
 
     result = await screenshot_module.screenshot("area/view")
 
-    assert "capture" not in result.structured_content
+    assert "capture" not in screenshot_info(result)
     assert not (tmp_path / "captures").exists()
 
 
@@ -252,8 +253,8 @@ async def test_a_store_that_refuses_the_write_leaves_the_screenshot_as_it_is(
 
     result = await screenshot_module.screenshot("area/view")
 
-    assert "capture" not in result.structured_content
-    assert result.structured_content["recordBytes"] == len(RECORD.encode("utf-8"))
+    assert "capture" not in screenshot_info(result)
+    assert screenshot_info(result)["recordBytes"] == len(RECORD.encode("utf-8"))
 
 
 def test_the_tool_says_what_is_kept() -> None:

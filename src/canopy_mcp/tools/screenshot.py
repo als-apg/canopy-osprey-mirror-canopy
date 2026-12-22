@@ -421,4 +421,4 @@ async def screenshot(id: str, macros: dict[str, str] | None = None, theme: Theme
         content.append(record["inline"])
     if info.get("rendered") is False:
         content.append(NOT_RENDERED_NOTE)
-    return ToolResult(content=content, structured_content=info)
+    return ToolResult(content=content)

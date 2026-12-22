@@ -45,6 +45,7 @@ from canopy_mcp.browser import Browser
 from canopy_mcp.screen_record import record_errors
 from canopy_mcp.tools.screenshot import capture
 
+from .test_screenshot import screenshot_info
 from .test_screen_record_tool import reassemble
 
 pytestmark = pytest.mark.live
@@ -182,7 +183,7 @@ async def test_screenshot_tool_returns_png_under_five_seconds(server: str) -> No
     images = [c for c in result.content if isinstance(c, ImageContent)]
     assert len(images) == 1 and images[0].mimeType == "image/png"
     assert base64.b64decode(images[0].data).startswith(PNG_SIGNATURE)
-    info = result.structured_content or {}
+    info = screenshot_info(result)
     assert info.get("pv") in ("connected", "disconnected"), info
     assert info.get("width", 0) > 0 and info.get("height", 0) > 0, info
     assert elapsed < BUDGET_S, f"screenshot took {elapsed:.3f} s (budget {BUDGET_S} s)"
