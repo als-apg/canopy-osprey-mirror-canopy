@@ -73,7 +73,8 @@ async def _get_json(client: httpx.AsyncClient, path: str) -> Any:
 async def read_pv(name: str, describe: bool = False) -> dict[str, Any]:
     """Read the current value of one PV (read-only; never writes).
 
-    Returns ``{"value": {pv, value, valueKind, severity, tsNs, connected, error}}``;
+    Returns ``{"value": {pv, value, valueKind, severity, tsNs, connected, error}}``,
+    and in it ``charArray: true`` when the value is a Channel Access CHAR array;
     with ``describe=true`` also ``"describe"``: units, precision, description and
     enum choices. Use this to confirm that a PV name you guessed or found with
     ``search_pvs`` actually exists and connects before putting it in a screen.
