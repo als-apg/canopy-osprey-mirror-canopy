@@ -8,7 +8,8 @@ carry a `ca://` or `pva://` prefix — see [PV names](index.md#pv-names).
 
 Current value of a PV. Returns the cached value if the PV is actively
 monitored (some client is subscribed to it), otherwise issues a one-shot read
-through the connector.
+through the connector. After a write the cached value is not used until it is
+known to be current, so a read that follows a write returns what the PV holds since then.
 
 ```bash
 curl -H "X-API-Key: dev" http://localhost:8000/hare/v1/pvs/TEST:SINE

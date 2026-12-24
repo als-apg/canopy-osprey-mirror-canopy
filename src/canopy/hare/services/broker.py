@@ -89,6 +89,12 @@ class PVBroker:
         # PVs whose running describe task must run again after its current
         # attempt, because the channel reconnected while that attempt was pending.
         self._describe_again: set[str] = set()
+        # PVs written since their cached value was last known to be current. The
+        # value stays cached for subscribers, but `get_value` reads past it until
+        # a monitor update or the re-read of `_reread` replaces it. Each write
+        # sets a new token, so a re-read can tell whether it is still wanted.
+        self._stale: dict[str, object] = {}
+        self._rereads: dict[str, asyncio.Task] = {}
         # PVs with no subscriber left, kept warm until their release task fires.
         self._grace: dict[str, asyncio.Task] = {}
         self._buffer: dict[str, PVValue] = {}
@@ -187,8 +193,9 @@ class PVBroker:
         for task in grace:
             task.cancel()
         await asyncio.gather(*grace, return_exceptions=True)
-        for task in (*self._connect_timers.values(), *self._describe_tasks.values()):
-            task.cancel()
+        for tasks in (self._connect_timers, self._describe_tasks, self._rereads):
+            for task in tasks.values():
+                task.cancel()
         await self.drain_seeds()
         self._describe_again.clear()
         self._pending_initial.clear()
@@ -634,7 +641,7 @@ class PVBroker:
         Parameters
         ----------
         tasks : dict[str, asyncio.Task]
-            ``_connect_timers`` or ``_describe_tasks``.
+            ``_connect_timers``, ``_describe_tasks`` or ``_rereads``.
         pv : str
             Validated name of the PV.
         """
@@ -643,11 +650,11 @@ class PVBroker:
             task.cancel()
 
     async def drain_seeds(self) -> None:
-        """Wait for every connect timer and describe in flight to finish. Drives `stop`; also called directly by tests."""
+        """Wait for every connect timer, describe and re-read in flight to finish. Drives `stop`; also called directly by tests."""
         while True:
             pending = [
                 task
-                for tasks in (self._connect_timers, self._describe_tasks)
+                for tasks in (self._connect_timers, self._describe_tasks, self._rereads)
                 for task in tasks.values()
                 if not task.done()
             ]
@@ -741,9 +748,9 @@ class PVBroker:
 
         A monitor that fails to close is logged and does not stop the rest of
         the batch. The cached value, static metadata, describe retry deadline,
-        seed lock, connect timer, pending describe and queued ``initial`` of
-        every given PV are dropped whether or not it had a monitor, so a later
-        subscribe seeds the PV afresh.
+        seed lock, connect timer, pending describe, pending re-read and queued
+        ``initial`` of every given PV are dropped whether or not it had a
+        monitor, so a later subscribe seeds the PV afresh.
 
         Parameters
         ----------
@@ -763,8 +770,10 @@ class PVBroker:
             self._seed_locks.pop(pv, None)
             self._describe_again.discard(pv)
             self._pending_initial.discard(pv)
+            self._stale.pop(pv, None)
             self._cancel_task(self._connect_timers, pv)
             self._cancel_task(self._describe_tasks, pv)
+            self._cancel_task(self._rereads, pv)
 
     # --- event ingestion ------------------------------------------------- #
 
@@ -823,6 +832,7 @@ class PVBroker:
             return
         previous = self._latest.get(value.pv)
         self._latest[value.pv] = value
+        self._stale.pop(value.pv, None)
         if previous is None:
             self._cancel_task(self._connect_timers, value.pv)
         # The connect edge first: `_meta_is_missing` dumps the metadata, too dear for every update.
@@ -1125,10 +1135,13 @@ class PVBroker:
     # --- reads ----------------------------------------------------------- #
 
     async def get_value(self, pv: str) -> PVValue:
-        """Current value: cached if actively monitored, else a one-shot read."""
+        """Current value: cached if actively monitored, else a one-shot read.
+
+        A cached value that a write may have outdated is not used (see `put`).
+        """
         validate_pv_name(pv)
         cached = self._latest.get(pv)
-        if cached is not None:
+        if cached is not None and pv not in self._stale:
             return cached
         return await self._connector.get(pv)
 
@@ -1156,11 +1169,16 @@ class PVBroker:
         """Write a value to a PV (one-shot, independent of any subscription).
 
         Delegates to the connector, which routes by protocol prefix and raises
-        `PVWriteFailed` on failure or timeout. On success the cached latest value
-        is dropped so an immediate `get_value` reflects the write instead of the
-        pre-write cache. The monitor path repopulates the cache on its next tick.
-        ``binding``, ``origin`` and ``confirmed`` are passed on as
-        `PVConnector.put` describes them, ``origin`` as a plain dict.
+        `PVWriteFailed` on failure or timeout. ``binding``, ``origin`` and
+        ``confirmed`` are passed on as `PVConnector.put` describes them,
+        ``origin`` as a plain dict.
+
+        On success a monitored PV's cached value is marked stale, so an
+        immediate `get_value` reads through the connector. The value itself
+        stays cached for clients that subscribe later: it may already be the
+        written one, and a PV that does not change again sends no further
+        update. A write that waited for its completion is then re-read in the
+        background (see `_reread`), which covers a monitor that reports nothing.
         """
         validate_pv_name(pv)
         await self._connector.put(
@@ -1172,7 +1190,46 @@ class PVBroker:
             origin=dict(origin) if origin is not None else None,
             confirmed=confirmed,
         )
-        self._latest.pop(pv, None)
+        # Updates queued before the write completed may be older than it, so
+        # they are cached before the mark is set, not after, when they clear it.
+        await self._drain_nowait()
+        if pv not in self._latest:
+            return
+        token = self._stale[pv] = object()
+        self._cancel_task(self._rereads, pv)
+        if wait:
+            task = asyncio.create_task(self._reread(pv, token), name=f"reread:{pv}")
+            self._rereads[pv] = task
+            task.add_done_callback(lambda done, pv=pv: self._forget_task(self._rereads, pv, done))
+
+    async def _reread(self, pv: str, token: object) -> None:
+        """Read a monitored PV once after a confirmed write and cache what it now holds.
+
+        The result is ingested like a monitor update, so the PV's subscribers get
+        it too. It is dropped when a monitor update, a later write or the PV's
+        release came first, and when it equals the cached value, which is then
+        current. A read that fails or finds the channel disconnected leaves the
+        cached value stale: only the monitor speaks for the connection.
+
+        Parameters
+        ----------
+        pv : str
+            Validated name of the written PV.
+        token : object
+            The mark the write left in ``_stale``.
+        """
+        try:
+            value = await self._connector.get(pv)
+            if self._stale.get(pv) is not token or not value.connected:
+                return
+            if value == self._latest[pv]:
+                del self._stale[pv]
+            else:
+                await self._ingest(value, self._seed_locks[pv])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("re-read of %s after a write failed: %s", pv, exc)
 
     # --- introspection --------------------------------------------------- #
 
