@@ -22,10 +22,10 @@ Four passes, each tolerant of malformed input (the schema pass reports it):
   (:mod:`canopy_mcp.pv_names`), otherwise Raccoon
   (``POST /raccoon/v1/pvs/validate``). The names are
   the formula bindings, and for every node the renderer mounts the channels its
-  props name (:mod:`canopy_mcp.channels`), its rule PVs and its ``write_pv``
-  actions. Nodes under an ``embedded-display``, an ``unknown-widget`` or an
+  props name (:mod:`canopy_mcp.channels`), its rule PVs and the channels
+  its actions write. Nodes under an ``embedded-display``, an ``unknown-widget`` or an
   unmapped type are not read; such a node's own props name no channel, its rule
-  PVs and ``write_pv`` actions are read. Statically hidden nodes are read.
+  PVs and the channels its actions write are read. Statically hidden nodes are read.
   Names with macros (``${``) or ``loc://``/``formula://`` are not machine PVs and are
   dropped; ``ca://``/``pva://`` are stripped; names containing any of
   ``% * ? ( | [`` are warning ``pv_not_checkable`` and never looked up (one such
@@ -57,8 +57,9 @@ from canopy_mcp.client import error_reason, borrowed_client
 from canopy_mcp.config import Settings, get_settings
 from canopy_mcp.catalog import Catalog
 from canopy_mcp.channels import (
-    WRITE_PV_ACTION,
+    CHANNEL_ACTIONS,
     iter_channels,
+    action_targets,
     hover_channels,
     mounts_children,
 )
@@ -346,12 +347,10 @@ def _iter_pvs(doc: dict[str, Any]) -> Iterator[PvRef]:
                 yield PvRef(name, nid, (*path, "props", *sub))
             actions = props.get("actions")
             for a, action in enumerate(actions if isinstance(actions, list) else []):
-                if (
-                    isinstance(action, dict)
-                    and action.get("type") == WRITE_PV_ACTION
-                    and isinstance(action.get("pvName"), str)
-                ):
-                    yield PvRef(action["pvName"], nid, (*path, "props", "actions", a, "pvName"))
+                atype = action.get("type") if isinstance(action, dict) else None
+                if isinstance(atype, str) and atype in CHANNEL_ACTIONS:
+                    for sub, name in action_targets(atype, action):
+                        yield PvRef(name, nid, (*path, "props", "actions", a, *sub))
         rules = node.get("rules")
         for r, rule in enumerate(rules if isinstance(rules, list) else []):
             pvs = rule.get("pvs") if isinstance(rule, dict) else None

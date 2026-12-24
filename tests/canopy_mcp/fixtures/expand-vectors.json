@@ -1,5 +1,6 @@
 {
   "mappedTypes": [
+    "analog-clock",
     "arc",
     "ellipse",
     "frame",
@@ -7,6 +8,8 @@
     "group-box",
     "image-view",
     "line",
+    "live-image",
+    "macro-chooser",
     "polygon",
     "pv-array-plot",
     "pv-button",
@@ -23,6 +26,7 @@
     "pv-scrollbar",
     "pv-slider",
     "pv-spinbox",
+    "pv-table",
     "pv-tabs",
     "pv-tank",
     "pv-text-input",
@@ -37,7 +41,9 @@
     "strip-chart",
     "tabs",
     "text-label",
+    "waterfall-plot",
     "waveform-plot",
+    "waveform-table",
     "xy-plot"
   ],
   "cases": [
@@ -5973,6 +5979,227 @@
           "C:NESTED",
           "C:OPEN",
           "SW:STATE"
+        ]
+      }
+    },
+    {
+      "name": "channels: *Channels array props are channels: a live-image's ROI lists, macro-expanded, blanks dropped",
+      "screenPath": "roi/top",
+      "docs": {
+        "roi/top": {
+          "schemaVersion": "1.0",
+          "kind": "screen",
+          "id": "roi-top",
+          "metadata": {
+            "title": "roi-top",
+            "source": {
+              "type": "hand-authored"
+            },
+            "size": {
+              "width": 100,
+              "height": 100
+            }
+          },
+          "macros": [
+            {
+              "name": "CAM",
+              "default": "dflt"
+            },
+            {
+              "name": "ROI",
+              "default": "${CAM}:ROI"
+            }
+          ],
+          "root": {
+            "id": "roi-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "geometry": {
+              "x": 0,
+              "y": 0,
+              "width": 10,
+              "height": 10
+            },
+            "children": [
+              {
+                "id": "r1",
+                "type": "live-image",
+                "props": {
+                  "pv": "${CAM}:DATA",
+                  "widthChannel": "${CAM}:W",
+                  "heightChannel": "${CAM}:H",
+                  "roiReadChannels": [
+                    "${ROI}:X",
+                    "${ROI}:Y",
+                    "",
+                    "${ROI}:W",
+                    "${ROI}:H"
+                  ],
+                  "roiReadType": "center-size",
+                  "roiWriteChannels": [
+                    "${ROI}:SX",
+                    "${ROI}:SY",
+                    "${ROI}:SW",
+                    "${ROI}:SH"
+                  ],
+                  "roiWriteType": "center-size"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "r2",
+                "type": "live-image",
+                "props": {
+                  "roiReadChannels": [
+                    "loc://roiX",
+                    "loc://roiY"
+                  ],
+                  "roiReadType": "point"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "r3",
+                "type": "waveform-table",
+                "props": {
+                  "pv": "${CAM}:WAVE",
+                  "editable": true
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              },
+              {
+                "id": "r4",
+                "type": "waterfall-plot",
+                "props": {
+                  "pv": "${CAM}:SPECTRUM",
+                  "countChannel": "${CAM}:N"
+                },
+                "geometry": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 10,
+                  "height": 10
+                }
+              }
+            ]
+          }
+        }
+      },
+      "docsRaw": {},
+      "invalidDocs": [],
+      "top": "roi/top",
+      "macros": {
+        "CAM": "CAM1"
+      },
+      "expect": {
+        "nodes": [
+          {
+            "screen": "roi/top",
+            "instance": "",
+            "nodeId": "roi-top-root",
+            "type": "absolute-canvas",
+            "props": {},
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "roi/top",
+            "instance": "",
+            "nodeId": "r1",
+            "type": "live-image",
+            "props": {
+              "pv": "CAM1:DATA",
+              "widthChannel": "CAM1:W",
+              "heightChannel": "CAM1:H",
+              "roiReadChannels": [
+                "CAM1:ROI:X",
+                "CAM1:ROI:Y",
+                "",
+                "CAM1:ROI:W",
+                "CAM1:ROI:H"
+              ],
+              "roiReadType": "center-size",
+              "roiWriteChannels": [
+                "CAM1:ROI:SX",
+                "CAM1:ROI:SY",
+                "CAM1:ROI:SW",
+                "CAM1:ROI:SH"
+              ],
+              "roiWriteType": "center-size"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "roi/top",
+            "instance": "",
+            "nodeId": "r2",
+            "type": "live-image",
+            "props": {
+              "roiReadChannels": [
+                "loc://roiX",
+                "loc://roiY"
+              ],
+              "roiReadType": "point"
+            },
+            "ruleChannels": [],
+            "machineBound": false
+          },
+          {
+            "screen": "roi/top",
+            "instance": "",
+            "nodeId": "r3",
+            "type": "waveform-table",
+            "props": {
+              "pv": "CAM1:WAVE",
+              "editable": true
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          },
+          {
+            "screen": "roi/top",
+            "instance": "",
+            "nodeId": "r4",
+            "type": "waterfall-plot",
+            "props": {
+              "pv": "CAM1:SPECTRUM",
+              "countChannel": "CAM1:N"
+            },
+            "ruleChannels": [],
+            "machineBound": true
+          }
+        ],
+        "pvs": [
+          "CAM1:DATA",
+          "CAM1:H",
+          "CAM1:N",
+          "CAM1:ROI:H",
+          "CAM1:ROI:SH",
+          "CAM1:ROI:SW",
+          "CAM1:ROI:SX",
+          "CAM1:ROI:SY",
+          "CAM1:ROI:W",
+          "CAM1:ROI:X",
+          "CAM1:ROI:Y",
+          "CAM1:SPECTRUM",
+          "CAM1:W",
+          "CAM1:WAVE"
         ]
       }
     }

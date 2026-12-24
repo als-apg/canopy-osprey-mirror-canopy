@@ -7,8 +7,9 @@ import pytest
 
 from canopy_mcp import library_screens
 from canopy_mcp.store import DraftStore
+from canopy_mcp.channels import WRITING_ACTIONS, WRITE_CAPABLE_TYPES
 from canopy_mcp.check.refs import BufferTree
-from canopy_mcp.check.semantic import WRITE_CAPABLE_TYPES
+from canopy_mcp.check.semantic import check_semantic
 
 
 def _screen(sid: str, *children, macros=None) -> dict:
@@ -215,6 +216,37 @@ def test_list_write_bindings(tmp_path):
     assert library_screens.list_screen_write_bindings(store, "w/absent") == []
 
 
+def test_writers_by_props_list_only_the_channels_they_write(tmp_path):
+    roi = {
+        "pv": "${CAM}:IMG",
+        "roiReadChannels": ["${CAM}:RX", "${CAM}:RY"],
+        "roiWriteChannels": ["${CAM}:WX", " ", "loc://wy"],
+    }
+    rows = _rows(
+        tmp_path,
+        _w("tbl", "waveform-table", pv="${P}:WF", editable=True, labelsChannel="${P}:LBL"),
+        _w("ro", "waveform-table", pv="${P}:RO"),
+        _w("ruled", "waveform-table", pv="${P}:RULED", rules=[{"id": "r", "targetProperty": "editable"}]),
+        _w("img", "live-image", roiWriteType="${RT}", **roi),
+        _w("off", "live-image", roiWriteType="none", **roi),
+        _w("simple", "live-image", roiWriteType="xy", simpleView=True, **roi),
+        _w("chooser", "macro-chooser", macroName="P", entry="channel", pv="${P}:ENUM"),
+        _w("tab", "pv-tabs", pv="${P}:TAB"),
+        macros=[
+            {"name": "P", "default": "SR"},
+            {"name": "CAM", "default": "C1"},
+            {"name": "RT", "default": "xy"},
+        ],
+    )
+    assert [(r["nodeId"], r["kind"], r["pvResolved"], r["local"]) for r in rows] == [
+        ("tbl", "waveform-table", "SR:WF", False),
+        ("ruled", "waveform-table", "SR:RULED", False),
+        ("img", "live-image", "C1:WX", False),
+        ("img", "live-image", "loc://wy", True),
+        ("tab", "pv-tabs", "SR:TAB", False),
+    ]
+
+
 def test_equal_write_binding_rows_are_listed_once(tmp_path):
     _put(
         tmp_path,
@@ -303,6 +335,88 @@ def test_a_buttons_readback_channel_is_no_write_binding(tmp_path):
     # a click writes only its control channel.
     rows = _rows(tmp_path, _w("b", "pv-button", pv="DEV:1:CMD", readbackPV="DEV:1:STATE"))
     assert [r["pvResolved"] for r in rows] == ["DEV:1:CMD"]
+
+
+# --- actions that write -----------------------------------------------------------
+
+#: The action types the runtime's dispatcher runs (the ``case`` labels of ``dispatchActions``) and
+#: those that write to the machine (``hasMachineWrite``), with the git blob each was read from.
+RUNTIME_ACTIONS = json.loads((Path(__file__).parent / "fixtures" / "runtime-actions.json").read_text(encoding="utf-8"))
+#: The dispatched types that write nothing to the machine. A type new in the copy belongs here or
+#: in ``WRITING_ACTIONS``.
+NO_WRITE = {
+    "clear_staged",
+    "close_display",
+    "execute",
+    "maximize_display",
+    "open_display",
+    "open_file",
+    "open_webpage",
+    "print_display",
+    "reload_display",
+    "run_script",
+    "save_values",
+    "wait",
+}
+#: One valid action per writing type, and the names its rows carry.
+WRITING = {
+    "write_pv": ({"pvName": "$(P):A", "value": 1}, ["SR:A"]),
+    "restore_values": ({"set": "golden", "pvs": ["$(P):A", "loc://b"]}, ["SR:A", "loc://b"]),
+    "apply_staged": ({"scope": "$(P)-optics"}, ["SR-optics"]),
+    "queue_plan": ({"plan": "$(P)-orm", "args": {"pv": "SR:NOT"}}, ["SR-orm"]),
+}
+
+
+def test_every_action_the_runtime_dispatches_is_known_to_write_or_not():
+    assert set(WRITING_ACTIONS) == set(RUNTIME_ACTIONS["machineWrites"]["types"])
+    assert set(WRITING_ACTIONS).isdisjoint(NO_WRITE)
+    assert set(RUNTIME_ACTIONS["dispatched"]["types"]) == set(WRITING_ACTIONS) | NO_WRITE
+
+
+@pytest.mark.parametrize("atype", RUNTIME_ACTIONS["machineWrites"]["types"])
+def test_every_action_that_writes_is_listed_and_checked(tmp_path, atype):
+    fields, names = WRITING[atype]
+    button = _w("act", "regular-button", actions=[{"type": atype, **fields}])
+    rows = _rows(tmp_path, button, macros=[{"name": "P", "default": "SR"}])
+    assert [(r["nodeId"], r["kind"], r["pvResolved"], r["local"]) for r in rows] == [
+        ("act", atype, name, name.startswith("loc://")) for name in names
+    ]
+    doc = _screen("top", button)
+    assert [f.code for f in check_semantic(doc)] == ["write_not_relayed"]
+    assert [f.code for f in check_semantic(doc, relay_on=True)] == ["writes_to_machine"]
+
+
+@pytest.mark.parametrize("atype", sorted(NO_WRITE))
+def test_an_action_that_writes_nothing_is_not_listed(tmp_path, atype):
+    fields = {"set": "golden", "pvs": ["SR:A"], "scope": "optics", "url": "/x", "file": "x.screen.json"}
+    assert _rows(tmp_path, _w("act", "regular-button", actions=[{"type": atype, **fields}])) == []
+
+
+def test_an_action_of_any_type_is_listed_under_every_write_it_could_be(tmp_path):
+    action = {"type": "$(T)", "pvName": "SR:A", "pvs": ["SR:B"], "scope": "optics", "plan": "orm"}
+    rows = _rows(tmp_path, _w("act", "regular-button", actions=[action]))
+    assert [(r["kind"], r["pvResolved"]) for r in rows] == [
+        ("write_pv", "SR:A"),
+        ("restore_values", "SR:B"),
+        ("apply_staged", "optics"),
+        ("queue_plan", "orm"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "restore_values", "pvs": "SR:A"},
+        {"type": "restore_values", "pvs": [7, "", None]},
+        {"type": "restore_values"},
+        {"type": "apply_staged", "scope": 3},
+        {"type": "queue_plan"},
+        {"type": ["write_pv"], "pvName": "SR:A"},
+    ],
+)
+def test_a_malformed_writing_action_raises_nothing(tmp_path, action):
+    assert _rows(tmp_path, _w("act", "regular-button", actions=[action])) == []
+    check_semantic(_screen("top", _w("act", "regular-button", actions=[action])), relay_on=True)
 
 
 # --- holes the listing must not have ----------------------------------------------

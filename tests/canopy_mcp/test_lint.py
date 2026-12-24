@@ -197,6 +197,19 @@ def test_collect_pvs_sources():
     assert sorted(r.name for r in collect_pvs(doc)) == ["B", "P", "Q", "R", "W", "X", "Y"]
 
 
+def test_collect_pvs_reads_the_channels_an_action_writes():
+    actions = [
+        {"type": "restore_values", "set": "s", "pvs": ["A", 7, "B"]},
+        {"type": "apply_staged", "scope": "optics"},
+        {"type": "queue_plan", "plan": "orm"},
+    ]
+    doc = _doc(_node("w", "regular-button", props={"actions": actions}))
+    assert [(r.name, r.path[-4:]) for r in collect_pvs(doc)] == [
+        ("A", ("actions", 0, "pvs", 0)),
+        ("B", ("actions", 0, "pvs", 2)),
+    ]
+
+
 def test_collect_pvs_reads_y_channels_item_by_item():
     curves = [
         {"name": "x", "y_channels": ["BPM:1:X", "BPM:2:X"]},

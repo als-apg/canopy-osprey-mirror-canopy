@@ -9,6 +9,7 @@ from canopy_mcp import channels
 from canopy_mcp.channels import (
     EMBED_TYPE,
     UNKNOWN_TYPE,
+    is_writer,
     iter_channels,
     written_channels,
 )
@@ -121,6 +122,67 @@ def test_a_write_capable_widget_writes_every_channel_but_its_readbacks():
     assert ("readbackPV",) in [path for path, _ in iter_channels("pv-button", props)]
 
 
-@pytest.mark.parametrize("ntype", ["regular-button", "pv-label", EMBED_TYPE, UNKNOWN_TYPE, None])
+@pytest.mark.parametrize("ntype", ["regular-button", "pv-label", "macro-chooser", EMBED_TYPE, UNKNOWN_TYPE, None])
 def test_a_type_that_writes_no_channel_has_no_written_channels(ntype):
     assert list(written_channels(ntype, {"pv": "A", "readbackPV": "B"})) == []
+
+
+def test_a_channels_list_names_one_channel_per_item():
+    props = {"channels": ["A", "B"], "roiReadChannels": ["C", 7, "D"]}
+    assert [name for _, name in iter_channels("live-image", props)] == ["A", "B", "C", "D"]
+
+
+@pytest.mark.parametrize(
+    ("ntype", "props", "writes"),
+    [
+        ("waveform-table", {"editable": True}, True),
+        ("waveform-table", {"editable": False}, False),
+        ("waveform-table", {"editable": "true"}, False),
+        ("waveform-table", {}, False),
+        ("live-image", {"roiWriteType": "xywh"}, True),
+        ("live-image", {"roiWriteType": "none"}, False),
+        ("live-image", {"roiWriteType": None}, False),
+        ("live-image", {}, False),
+        ("live-image", {"roiWriteType": "xywh", "simpleView": True}, False),
+        ("live-image", {"roiWriteType": "xywh", "simpleView": False}, True),
+        ("waterfall-plot", {"editable": True}, False),
+        ("waveform-table", None, False),
+        ("pv-tabs", {}, True),
+        ("macro-chooser", {"pv": "A"}, False),
+    ],
+)
+def test_a_widget_writes_by_its_type_or_its_props(ntype, props, writes):
+    assert is_writer(ntype, props) is writes
+
+
+@pytest.mark.parametrize(
+    ("ntype", "target", "writes"),
+    [
+        ("waveform-table", "editable", True),
+        ("live-image", "roiWriteType", True),
+        ("live-image", "simpleView", True),
+        ("live-image", "editable", False),
+        ("waveform-table", "visible", False),
+        ("waterfall-plot", "editable", False),
+    ],
+)
+def test_a_rule_that_can_turn_the_writes_on_makes_a_writer(ntype, target, writes):
+    assert is_writer(ntype, {}, [None, {"targetProperty": target}]) is writes
+
+
+def test_an_editable_waveform_table_writes_only_its_pv():
+    props = {"pv": "SR:WF", "editable": True, "labelsChannel": "SR:LABELS"}
+    assert list(written_channels("waveform-table", props)) == [(("pv",), "SR:WF")]
+    assert list(written_channels("waveform-table", {**props, "editable": False})) == []
+
+
+def test_a_live_image_writes_only_its_region_of_interest():
+    props = {
+        "pv": "CAM:IMG",
+        "roiReadChannels": ["R:X", "R:Y"],
+        "roiWriteType": "${T}",
+        "roiWriteChannels": ["W:X", "W:Y"],
+    }
+    assert [name for _, name in written_channels("live-image", props)] == ["W:X", "W:Y"]
+    # the substituted props decide whether it writes
+    assert list(written_channels("live-image", props, substituted={**props, "roiWriteType": "none"})) == []

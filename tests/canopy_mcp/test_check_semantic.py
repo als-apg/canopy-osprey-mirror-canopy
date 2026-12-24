@@ -155,7 +155,7 @@ def test_write_not_relayed_on_control_types(ntype: str) -> None:
     assert (f.code, f.severity, f.node_id, f.path) == ("write_not_relayed", "warning", "w-1", "/root/children/0/type")
 
 
-def test_write_capable_type_set_is_exactly_the_nine() -> None:
+def test_write_capable_type_set_is_exactly_the_controls() -> None:
     assert WRITE_CAPABLE_TYPES == {
         "pv-button",
         "pv-toggle",
@@ -166,7 +166,24 @@ def test_write_capable_type_set_is_exactly_the_nine() -> None:
         "pv-spinbox",
         "pv-radio-group",
         "pv-scrollbar",
+        "pv-tabs",
     }
+
+
+@pytest.mark.parametrize(
+    ("ntype", "props", "writes"),
+    [
+        ("waveform-table", {"pv": "SR:WF", "editable": True}, True),
+        ("waveform-table", {"pv": "SR:WF"}, False),
+        ("live-image", {"roiWriteType": "xywh", "roiWriteChannels": ["X", "Y", "W", "H"]}, True),
+        ("live-image", {"roiWriteType": "none", "roiWriteChannels": ["X"]}, False),
+        ("macro-chooser", {"macroName": "DEV", "pv": "SR:ENUM"}, False),
+    ],
+)
+def test_write_not_relayed_on_a_widget_whose_props_make_it_write(
+    ntype: str, props: dict[str, Any], writes: bool
+) -> None:
+    assert _codes(_doc(_node("w-1", ntype, props=props))) == (["write_not_relayed"] if writes else [])
 
 
 def test_write_not_relayed_on_write_pv_action() -> None:
@@ -198,6 +215,15 @@ def test_relay_on_control_with_a_machine_channel_writes_to_the_machine(ntype: st
     assert (f.code, f.severity, f.node_id, f.path) == ("writes_to_machine", "warning", "w-1", "/root/children/0/type")
     assert f.message.endswith("writes to the machine")
     assert ntype in f.message
+
+
+def test_relay_on_a_writer_by_props_is_judged_on_the_channels_it_writes() -> None:
+    image = {"pv": "CAM:IMG", "roiWriteType": "xy", "roiWriteChannels": ["loc://x", "loc://y"]}
+    assert _codes_on(_doc(_node("w-1", "live-image", props=image))) == ["write_not_relayed"]
+    image["roiWriteChannels"] = ["loc://x", "SR:Y"]
+    assert _codes_on(_doc(_node("w-1", "live-image", props=image))) == ["writes_to_machine"]
+    table = {"pv": "SR:WF", "editable": True}
+    assert _codes_on(_doc(_node("w-1", "waveform-table", props=table))) == ["writes_to_machine"]
 
 
 @pytest.mark.parametrize(
@@ -260,6 +286,14 @@ def test_relay_on_write_pv_action_without_a_usable_pv_is_not_relayed(pv_name: An
     if pv_name is not None:
         action["pvName"] = pv_name
     assert _codes_on(_doc(_node("w-1", "action-button", props={"actions": [action]}))) == ["write_not_relayed"]
+
+
+def test_relay_on_restore_values_is_judged_on_its_channels() -> None:
+    action = {"type": "restore_values", "set": "s", "pvs": ["loc://a", "formula://f"]}
+    doc = _doc(_node("w-1", "action-button", props={"actions": [action]}), formulas=[{"name": "f", "expression": "1"}])
+    assert _codes_on(doc) == ["write_not_relayed"]
+    action["pvs"] = ["loc://a", "SR:X"]
+    assert _codes_on(doc) == ["writes_to_machine"]
 
 
 def test_relay_on_read_only_widget_has_no_write_finding() -> None:

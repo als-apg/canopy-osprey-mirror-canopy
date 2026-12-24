@@ -1,0 +1,34 @@
+{
+  "dispatched": {
+    "path": "packages/runtime/src/actions/dispatch.ts",
+    "blob": "9e6ce3aa55cfad5632ac45087686dfbff13c0f3d",
+    "types": [
+      "apply_staged",
+      "clear_staged",
+      "close_display",
+      "execute",
+      "maximize_display",
+      "open_display",
+      "open_file",
+      "open_webpage",
+      "print_display",
+      "queue_plan",
+      "reload_display",
+      "restore_values",
+      "run_script",
+      "save_values",
+      "wait",
+      "write_pv"
+    ]
+  },
+  "machineWrites": {
+    "path": "packages/runtime/src/render/nodeWrites.ts",
+    "blob": "c8c54c40ff6d0e905e5b33a97797d2f51a745a06",
+    "types": [
+      "apply_staged",
+      "queue_plan",
+      "restore_values",
+      "write_pv"
+    ]
+  }
+}
