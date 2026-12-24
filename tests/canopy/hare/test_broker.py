@@ -19,7 +19,7 @@ from canopy.hare.config import HareConfig
 from canopy.contracts.pv import PVMeta, PVValue
 from canopy.contracts.sample import AlarmSeverity
 from canopy.epics.pv_protocol import InvalidPVName
-from tests.canopy.hare.conftest import FakeWebSocket, settle
+from tests.canopy.hare.conftest import FakeConnector, FakeWebSocket, settle
 from canopy.hare.services.broker import PVBroker
 
 
@@ -235,9 +235,208 @@ async def test_put_invalidates_cache_so_read_is_fresh(broker, fake_connector):
     await broker._drain_nowait()
     assert (await broker.get_value("PV:A")).value == 1.0  # served from cache
 
+    reads = _record_calls(fake_connector, "get")
     await broker.put("PV:A", 9.9)
-    assert "PV:A" not in broker._latest  # cache invalidated
     assert (await broker.get_value("PV:A")).value == 0.0  # fresh one-shot connector.get
+    assert reads == ["PV:A"]  # asked the connector, not the cache
+
+
+class _RecordConnector(FakeConnector):
+    """A fake whose channels hold what was written, with a choice of when the monitor reports a write.
+
+    ``update`` is ``"before"`` the write completes, ``"after"`` it (when the
+    test calls `report`) or ``"never"``. As a real record does, a rewrite of the
+    value already held reports nothing.
+    """
+
+    def __init__(self, update: str) -> None:
+        super().__init__()
+        self.update = update
+        self.values: dict[str, float] = {}
+        self.ts = 10
+
+    async def get(self, pv, *, timeout=None):
+        return PVValue(pv=pv, value=self.values.get(pv, 0.0), severity=AlarmSeverity.NO_ALARM, ts_ns=self.ts)
+
+    async def put(self, pv, value, **kwargs):
+        await super().put(pv, value, **kwargs)
+        changed = self.values.get(pv, 0.0) != value
+        self.values[pv] = value
+        self.ts += 1
+        if changed and self.update == "before":
+            self.report(pv)
+            await asyncio.sleep(0.01)  # the monitor's update is ingested first
+
+    def report(self, pv: str) -> None:
+        self.emit(pv, self.values[pv], ts=self.ts)
+
+
+def _values(ws: FakeWebSocket, pv: str) -> list:
+    """Every value the client was sent for a PV, in order; a disconnected one reads ``None``."""
+    return [m["data"][pv]["value"] for m in ws.sent if m["type"] in ("initial", "diff") and pv in m["data"]]
+
+
+@contextlib.asynccontextmanager
+async def _monitored(connector: FakeConnector, **config):
+    """A running broker with one client on ``PV:A``, whose first value has been delivered."""
+    broker = PVBroker(connector, HareConfig(ws_batch_interval_ms=5, **{"seed_timeout_s": 0.05, **config}))
+    await broker.start()
+    try:
+        ws = FakeWebSocket()
+        broker.add_client("c1", ws)
+        await broker.subscribe("c1", ["PV:A"])
+        assert await wait_for(lambda: _values(ws, "PV:A"))
+        yield broker, ws
+    finally:
+        await broker.stop()
+
+
+async def _subscribe_later(broker: PVBroker) -> FakeWebSocket:
+    """Subscribe a second client to ``PV:A`` and wait past the connect timeout."""
+    ws = FakeWebSocket()
+    broker.add_client("c2", ws)
+    await broker.subscribe("c2", ["PV:A"])
+    await asyncio.sleep(0.1)
+    return ws
+
+
+class TestValueAfterWrite:
+    @pytest.mark.parametrize("update", ["before", "after", "never"])
+    async def test_a_client_that_subscribes_after_a_write_gets_the_value(self, update):
+        connector = _RecordConnector(update)
+        async with _monitored(connector) as (broker, first):
+            await broker.put("PV:A", 9.9)
+            assert (await broker.get_value("PV:A")).value == 9.9
+            if update == "after":
+                connector.report("PV:A")
+            second = await _subscribe_later(broker)
+
+            assert (await broker.get_value("PV:A")).value == 9.9
+            for ws in (first, second):
+                assert _values(ws, "PV:A")[-1] == 9.9
+                assert None not in _values(ws, "PV:A")
+
+    async def test_a_client_that_subscribes_after_a_rewrite_of_the_same_value_gets_it(self):
+        connector = _RecordConnector("before")
+        async with _monitored(connector) as (broker, _):
+            await broker.put("PV:A", 9.9)
+            await broker.put("PV:A", 9.9)  # the monitor reports nothing
+            second = await _subscribe_later(broker)
+
+            assert set(_values(second, "PV:A")) == {9.9}
+            assert (await broker.get_value("PV:A")).value == 9.9
+
+    async def test_a_connector_that_answers_reads_from_its_monitor_still_delivers_a_late_update(self, monkeypatch):
+        connector = _RecordConnector("after")
+        async with _monitored(connector) as (broker, first):
+            held = await connector.get("PV:A")
+
+            async def held_get(pv, *, timeout=None):
+                return held
+
+            monkeypatch.setattr(connector, "get", held_get)
+            await broker.put("PV:A", 9.9)
+            second = await _subscribe_later(broker)
+            connector.report("PV:A")
+
+            assert await wait_for(lambda: _values(second, "PV:A")[-1] == 9.9)
+            assert await wait_for(lambda: _values(first, "PV:A")[-1] == 9.9)
+            assert None not in _values(first, "PV:A") + _values(second, "PV:A")
+            assert (await broker.get_value("PV:A")).value == 9.9
+
+    async def test_an_update_queued_before_the_write_completed_does_not_count_as_newer(self):
+        connector = _RecordConnector("never")
+        broker = PVBroker(connector, HareConfig())
+        broker.add_client("c1", FakeWebSocket())
+        await broker.subscribe("c1", ["PV:A"])
+        await settle(broker)
+        connector.emit("PV:A", 1.0)  # still queued when the write completes
+
+        await broker.put("PV:A", 9.9)
+        await broker._drain_nowait()
+
+        assert (await broker.get_value("PV:A")).value == 9.9
+
+    @pytest.mark.parametrize("failure", ["raises", "disconnected"])
+    async def test_a_failed_re_read_keeps_the_monitored_value_and_reads_stay_one_shot(self, failure, monkeypatch):
+        connector = _RecordConnector("before")
+        async with _monitored(connector) as (broker, _):
+            answer = PVValue(pv="PV:A", value=None, severity=AlarmSeverity.INVALID, ts_ns=1, connected=False)
+
+            async def failing_get(pv, *, timeout=None):
+                if failure == "raises":
+                    raise RuntimeError("no answer")
+                return answer
+
+            with monkeypatch.context() as patch:
+                patch.setattr(connector, "get", failing_get)
+                await broker.put("PV:A", 9.9)
+                second = await _subscribe_later(broker)
+            assert set(_values(second, "PV:A")) == {9.9}
+
+            reads = _record_calls(connector, "get")
+            assert (await broker.get_value("PV:A")).value == 9.9
+            assert reads == ["PV:A"]
+
+    async def test_a_re_read_overtaken_by_an_update_or_a_second_write_is_dropped(self, monkeypatch):
+        connector = _RecordConnector("never")
+        async with _monitored(connector) as (broker, first):
+            gate = asyncio.Event()
+            read = connector.get
+
+            async def slow_get(pv, *, timeout=None):
+                value = await read(pv)
+                await gate.wait()
+                return value
+
+            monkeypatch.setattr(connector, "get", slow_get)
+            await broker.put("PV:A", 1.0)
+            await asyncio.sleep(0.01)  # the re-read holds 1.0
+            await broker.put("PV:A", 2.0)
+            await asyncio.sleep(0.01)  # the re-read holds 2.0
+            connector.emit("PV:A", 3.0, ts=99)
+            assert await wait_for(lambda: _values(first, "PV:A")[-1] == 3.0)
+            gate.set()
+            await asyncio.sleep(0.02)
+
+            assert _values(first, "PV:A") == [0.0, 3.0]
+            assert (await broker.get_value("PV:A")).value == 3.0
+
+    async def test_a_write_that_does_not_wait_is_not_re_read(self):
+        # Nothing says the write has landed yet, so a re-read could settle on the old value.
+        connector = _RecordConnector("never")
+        async with _monitored(connector) as (broker, _):
+            reads = _record_calls(connector, "get")
+            await broker.put("PV:A", 9.9, wait=False)
+            await asyncio.sleep(0.02)
+            assert reads == []
+            assert (await broker.get_value("PV:A")).value == 9.9
+
+    async def test_a_write_to_a_pv_nobody_monitors_is_not_re_read(self, broker, fake_connector):
+        reads = _record_calls(fake_connector, "get")
+        await broker.put("PV:A", 9.9)
+        await broker.drain_seeds()
+        assert reads == []
+
+    async def test_release_drops_the_pending_re_read(self, monkeypatch):
+        connector = _RecordConnector("never")
+        async with _monitored(connector) as (broker, _):
+            gate = asyncio.Event()
+            wait = _uncancellable(gate)
+            read = connector.get
+
+            async def slow_get(pv, *, timeout=None):
+                await wait()
+                return await read(pv)
+
+            monkeypatch.setattr(connector, "get", slow_get)
+            await broker.put("PV:A", 9.9)
+            await asyncio.sleep(0.01)
+            await broker.unsubscribe("c1", ["PV:A"])
+            gate.set()
+            await asyncio.sleep(0.01)
+            assert "PV:A" not in broker._latest
+            assert not broker._stale and not broker._rereads
 
 
 class TestLoopSupervision:
