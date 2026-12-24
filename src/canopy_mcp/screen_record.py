@@ -1,8 +1,8 @@
 """The screen record's JSON Schema, shipped as package data, and a check of one record against it.
 
 A screen record is what one open screen showed at one moment: its widgets, their channels and values, the active
-tab pages, and the writes sent since the screen was opened (``canopy-screen-record``, version 1). The viewer
-builds it; canopy reads it back for the screenshot and hub tools.
+tab pages, and the writes sent since the screen was opened or last reloaded itself (``canopy-screen-record``,
+version 1). The viewer builds it; canopy reads it back for the screenshot and hub tools.
 
 ``data/screen-record.schema.json`` is a byte copy of canopy-screen-runtime's
 ``packages/runtime/src/record/screen-record.schema.json``, the single definition of the record. Never edit the

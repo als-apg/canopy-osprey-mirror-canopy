@@ -187,6 +187,16 @@ RECORD = {
             "outcome": "unconfirmed",
             "via": "restore:entry-42",
         },
+        {
+            "at": "2026-12-21T16:04:00.000Z",
+            "channel": "SR01:RF:TABLE:SP",
+            "array": {
+                "length": 500,
+                "changed": [{"index": 3, "old": 1.5, "new": 2.5}, {"index": 7, "old": None, "new": "NaN"}],
+                "more": 0,
+            },
+            "outcome": "confirmed",
+        },
     ],
     "truncated": None,
 }
@@ -239,6 +249,14 @@ def _changed(path: tuple, value: object) -> dict:
             _changed(("truncated",), {"maxBytes": 0, "stages": [], "droppedWidgets": 0, "droppedWrites": 0}),
             id="empty-truncation",
         ),
+        pytest.param(_changed(("writes", 0, "new"), [1, 2]), id="array-in-new"),
+        pytest.param(_changed(("writes", 0, "old"), [1, 2]), id="array-in-old"),
+        pytest.param(_changed(("writes", 2, "new"), 1), id="array-write-with-new"),
+        pytest.param(_changed(("writes", 2, "old"), None), id="array-write-with-old"),
+        pytest.param(
+            _changed(("writes", 2, "array", "changed"), [{"index": i, "old": 0, "new": 1} for i in range(17)]),
+            id="too-many-changed-elements",
+        ),
         pytest.param([], id="not-an-object"),
     ],
 )
@@ -246,6 +264,26 @@ def test_schema_refuses_a_broken_record(record: object) -> None:
     errors = record_errors(record)
     assert errors
     assert all(isinstance(error, str) and ": " in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("key", "valid"),
+    [
+        ("/0:cav#volts", True),
+        ("/-:cav#volts", True),
+        ("/hover:cav#volts", True),
+        ("/0:cav/hover:lamp#volts", True),
+        ("/hover:cav/-:detail#volts", True),
+        ("/popup:cav#volts", False),
+        ("/0:cav/popup:lamp#volts", False),
+        ("/hovers:cav#volts", False),
+        ("/:cav#volts", False),
+    ],
+)
+def test_a_widget_key_names_how_each_nested_screen_is_drawn(key: str, valid: bool) -> None:
+    assert (record_errors(_changed(("widgets", 6, "key"), key)) == []) is valid
+    assert (record_errors(_changed(("widgets", 6, "parent"), key)) == []) is valid
+    assert (record_errors(_changed(("view", "tabs"), {key: 1})) == []) is valid
 
 
 def test_packaged_schema_is_a_byte_copy_of_the_runtime_original() -> None:
