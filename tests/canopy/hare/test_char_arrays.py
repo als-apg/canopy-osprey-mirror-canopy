@@ -113,7 +113,7 @@ class _FakeMonitor:
 
 
 class FakeIoc:
-    """The aioca boundary of the real CA connector: caget, camonitor, caput."""
+    """The aioca boundary of the real CA connector: caget, camonitor, cainfo, caput."""
 
     def __init__(self) -> None:
         self.values = dict(SEED)
@@ -127,6 +127,9 @@ class FakeIoc:
         self.callbacks.setdefault(name, []).append(callback)
         callback(self.values[name])  # a monitor delivers the current value as it connects
         return _FakeMonitor()
+
+    async def cainfo(self, name, **_kwargs):
+        return SimpleNamespace(ok=True, state=2)  # connected
 
     async def caput(self, name, value, **kwargs):
         self.puts.append((name, value, kwargs["wait"]))
@@ -155,6 +158,7 @@ def ioc(monkeypatch) -> FakeIoc:
     fake = FakeIoc()
     monkeypatch.setattr(epics_backend, "caget", fake.caget)
     monkeypatch.setattr(epics_backend, "camonitor", fake.camonitor)
+    monkeypatch.setattr(epics_backend, "cainfo", fake.cainfo)
     monkeypatch.setattr(epics_backend, "caput", fake.caput)
     clock = SimpleNamespace(time=lambda: FIXED_TIME, time_ns=time.time_ns, monotonic=time.monotonic)
     monkeypatch.setattr(broker_module, "time", clock)
