@@ -98,7 +98,7 @@ either: it is in no row and not under the digest. `--check` refuses one over
 | `manifest` | The ids of the top-level screens. |
 | `templates` | Every screen file with its sha256, its macros and its role: `manifest`, `embedded` or `unlisted`. |
 | `screens` | Each top-level screen expanded as the viewer mounts it: its instances, the macros a URL can set, and the references that did not resolve. |
-| `writeBindings` | Every PV a screen can write. |
+| `writeBindings` | Every PV a screen can write, by a control or by an action. Two actions name no PV: for `apply_staged` the row names the staging scope whose values it writes, for `queue_plan` the plan it queues. |
 | `executeActions`, `commandButtons` | Every action that runs a command, and every button that can hold one. |
 | `openDisplays` | Every action that opens another screen. |
 | `absoluteUrls` | Every web page a screen opens, every image fetched by URL, and every other `http://` or `https://` string of a node. |

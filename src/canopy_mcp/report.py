@@ -40,7 +40,8 @@ served as one.
   caller macros: its ``instances``, the macros a URL can set (``urlMacros``),
   the embeds and ``open_display`` files that did not resolve
   (``unresolvedRefs``) and the nodes left with an unresolved macro.
-- ``writeBindings``: every PV a screen can write, with ``top``.
+- ``writeBindings``: every PV a screen can write, with ``top``; the scope of an
+  ``apply_staged`` action and the plan of a ``queue_plan`` action, which name no PV.
 - ``executeActions``, ``commandButtons``, ``openDisplays``: every ``execute``
   action, every button that can hold one, and every ``open_display`` action.
 - ``absoluteUrls``: per document, every ``open_webpage`` URL, every image the

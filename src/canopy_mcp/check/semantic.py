@@ -25,15 +25,14 @@ draws (a non-empty ``curves`` list with no ``curve_channel`` error) and every
 other node is a container, a shape or a static label. A waveform plot beside
 other controls is a screen.
 
-A write-capable control or a ``write_pv`` action is ``write_not_relayed`` while
-the server relays no writes (``relay_on=False``). With the PUT relay on it is
+A widget that can write (:func:`canopy_mcp.channels.is_writer`) or an action that writes
+(:data:`canopy_mcp.channels.WRITING_ACTIONS`) is ``write_not_relayed`` while the server
+relays no writes (``relay_on=False``). With the PUT relay on it is
 ``writes_to_machine`` when it names at least one machine channel, that is a
 non-blank channel that is neither ``loc://`` nor ``formula://`` (those stay in the
-browser, so a control that names only them keeps ``write_not_relayed``).
-
-This module is the one home of the node vocabulary the checks, the screen walk
-and the push closure share: the channel prefixes, the action types and the
-write-capable widget types.
+browser, so a control that names only them keeps ``write_not_relayed``). An
+``apply_staged`` or ``queue_plan`` action names no channel and always reaches the
+machine: only machine channels are staged, and a plan moves the machine.
 """
 
 from __future__ import annotations
@@ -45,8 +44,10 @@ from collections.abc import Iterator, Collection
 from canopy_mcp.channels import (
     LOC_PREFIX,
     FORMULA_PREFIX,
-    WRITE_PV_ACTION,
-    WRITE_CAPABLE_TYPES,
+    CHANNEL_ACTIONS,
+    WRITING_ACTIONS,
+    is_writer,
+    action_targets,
     written_channels,
 )
 from canopy_mcp.check.findings import Finding, node_id, pointer
@@ -115,7 +116,7 @@ def check_semantic(doc: Any, *, relay_on: bool = False, tools: Collection[str] =
     """All semantic findings for ``doc``, in document order per check.
 
     ``relay_on`` says the server relays PV writes (``CANOPY_PUT_RELAY``): a
-    control or ``write_pv`` action with a machine channel is then reported as
+    control or an action that writes to the machine is then reported as
     ``writes_to_machine`` instead of ``write_not_relayed``. ``tools`` names the
     viewer tool pages the host serves; only those are named in hints.
     """
@@ -265,8 +266,9 @@ def _node_checks(path: Path, node: dict[str, Any], relay_on: bool = False) -> li
     props = node.get("props") if isinstance(node.get("props"), dict) else {}
     out: list[Finding] = []
 
-    if isinstance(ntype, str) and ntype in WRITE_CAPABLE_TYPES:
-        if relay_on and any(is_machine_channel(c) for _, c in written_channels(ntype, props)):
+    rules = node.get("rules")
+    if is_writer(ntype, props, rules):
+        if relay_on and any(is_machine_channel(c) for _, c in written_channels(ntype, props, rules=rules)):
             code, message = "writes_to_machine", f"'{ntype}' writes to the machine"
         else:
             code, message = (
@@ -281,11 +283,14 @@ def _node_checks(path: Path, node: dict[str, Any], relay_on: bool = False) -> li
             continue
         apath = (*path, "props", "actions", a)
         atype = action.get("type")
-        if atype == WRITE_PV_ACTION:
-            if relay_on and is_machine_channel(action.get("pvName")):
-                code, message = "writes_to_machine", "write_pv action writes to the machine"
+        if isinstance(atype, str) and atype in WRITING_ACTIONS:
+            machine = atype not in CHANNEL_ACTIONS or any(
+                is_machine_channel(name) for _, name in action_targets(atype, action)
+            )
+            if relay_on and machine:
+                code, message = "writes_to_machine", f"{atype} action writes to the machine"
             else:
-                code, message = WRITE_NOT_RELAYED_CODE, "write_pv action is inert while this server relays no writes"
+                code, message = WRITE_NOT_RELAYED_CODE, f"{atype} action is inert while this server relays no writes"
             out.append(Finding(nid, code, pointer(apath), "warning", message))
         elif atype == "open_webpage":
             url = action.get("url")

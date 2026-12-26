@@ -88,11 +88,12 @@ Checks (before anything is built; each refuses the build on a mismatch):
               STAGED.json records "workspace" as "compared", or "absent" when
               CANOPY_SHA has no such directory (and RT_SHA has none either)
   vectors     heartbeat_vectors.json and write_outcome_vectors.json in
-              src/canopy/contracts/ at CANOPY_SHA must each equal their copy in
-              packages/client/test-vectors/ at SDK_SHA byte for byte; a file at
-              only one of the two commits is refused; STAGED.json records
+              src/canopy/contracts/ and hare-char-arrays.json in
+              tests/canopy/hare/fixtures/ at CANOPY_SHA must each equal their
+              copy in packages/client/test-vectors/ at SDK_SHA byte for byte; a
+              file at only one of the two commits is refused; STAGED.json records
               "vectors" as "compared", or "absent" when neither commit holds
-              either
+              any
 
   one SDK     after the installs (which resolve @slaclab/canopy-* to the packs),
               the pnpm-lock.yaml of the runtime and Trace exports must resolve
@@ -203,7 +204,7 @@ fi
 #   workspace    tests/canopy_mcp/fixtures/workspace/ at canopy and
 #                apps/viewer/e2e/fixtures/workspace/ at the runtime: every
 #                file, both ways; compared when either commit has the directory.
-#   vectors      each of VECTOR_FILES in src/canopy/contracts/ at canopy and
+#   vectors      each of VECTOR_FILES at canopy and the file of the same name in
 #                packages/client/test-vectors/ at the SDK commit; compared when
 #                either commit holds the file.
 #
@@ -213,9 +214,11 @@ FIX_CANOPY="tests/canopy_mcp/fixtures/collections"
 FIX_RT="apps/viewer/e2e/fixtures/collections"
 WS_CANOPY="tests/canopy_mcp/fixtures/workspace"
 WS_RT="apps/viewer/e2e/fixtures/workspace"
-VEC_CANOPY="src/canopy/contracts"
 VEC_SDK="packages/client/test-vectors"
-VECTOR_FILES="heartbeat_vectors.json write_outcome_vectors.json" # C-sorted: the first refused is the first differing
+# C-sorted by file name: the first refused is the first differing.
+VECTOR_FILES="tests/canopy/hare/fixtures/hare-char-arrays.json
+src/canopy/contracts/heartbeat_vectors.json
+src/canopy/contracts/write_outcome_vectors.json"
 
 # "<path below dir><TAB><type> <object>" per entry below <dir>, C-sorted.
 # With <subset> set, only the compared collections set.
@@ -256,7 +259,7 @@ blob_at() { # <checkout> <sha> <path>: the blob's object id there, empty when th
         | awk -F'\t' '{ split($1, m, " "); if (m[2] == "blob") print m[3] }'
 }
 check_shared_fixtures() {
-    local vector canopy_blob sdk_blob how
+    local vector name canopy_blob sdk_blob how
     if is_tree "$RT" "$RT_SHA" "$FIX_RT"; then
         same_sets collections "$FIX_CANOPY" "$FIX_RT" \
             "$(fixture_set "$ROOT" "$CANOPY_SHA" "$FIX_CANOPY" subset)" \
@@ -279,8 +282,9 @@ check_shared_fixtures() {
 
     VECTORS=absent
     for vector in $VECTOR_FILES; do
-        canopy_blob="$(blob_at "$ROOT" "$CANOPY_SHA" "$VEC_CANOPY/$vector")"
-        sdk_blob="$(blob_at "$SDK" "$SDK_SHA" "$VEC_SDK/$vector")"
+        name="${vector##*/}"
+        canopy_blob="$(blob_at "$ROOT" "$CANOPY_SHA" "$vector")"
+        sdk_blob="$(blob_at "$SDK" "$SDK_SHA" "$VEC_SDK/$name")"
         if [ -z "$canopy_blob" ] && [ -z "$sdk_blob" ]; then
             continue
         elif [ -z "$sdk_blob" ]; then
@@ -293,7 +297,7 @@ check_shared_fixtures() {
             VECTORS=compared
             continue
         fi
-        die "vector file $vector $how ($VEC_CANOPY/ vs $VEC_SDK/); the SDK's copy must be a byte copy of canopy's"
+        die "vector file $name $how ($vector vs $VEC_SDK/$name); the SDK's copy must be a byte copy of canopy's"
     done
 }
 check_shared_fixtures
@@ -343,9 +347,9 @@ else
     echo "$PROG: workspace absent (neither commit has $WS_CANOPY/ or $WS_RT/)" >&2
 fi
 if [ "$VECTORS" = compared ]; then
-    echo "$PROG: vectors compared ($VEC_CANOPY/ at canopy = $VEC_SDK/ at sdk)" >&2
+    echo "$PROG: vectors compared (canopy's files = their copies in $VEC_SDK/ at sdk)" >&2
 else
-    echo "$PROG: vectors absent (neither commit holds $VECTOR_FILES)" >&2
+    echo "$PROG: vectors absent (neither commit holds one)" >&2
 fi
 
 # --- detached exports (one temp root, removed on exit) -----------------------

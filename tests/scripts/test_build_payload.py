@@ -1128,13 +1128,24 @@ def test_build_payload_help_names_the_workspace_check(world):
 
 # --- the compared vector files ---------------------------------------------------
 
-VEC_CANOPY = "src/canopy/contracts"
+#: Where canopy keeps each vector file; the SDK holds all copies in one directory.
+VEC_CANOPY = {
+    "hare-char-arrays.json": "tests/canopy/hare/fixtures",
+    "heartbeat_vectors.json": "src/canopy/contracts",
+    "write_outcome_vectors.json": "src/canopy/contracts",
+}
 VEC_SDK = "packages/client/test-vectors"
 VECTORS = {
+    "hare-char-arrays.json": b'{"numbers": [104, 105, 0]}\n',
     "heartbeat_vectors.json": b'{"contract": "machine statement"}\n',
     # Not UTF-8 on purpose: the comparison is by bytes.
     "write_outcome_vectors.json": b'{"vectors": [{"outcome": "written", "note": "\xff"}]}\n',
 }
+
+
+def canopy_vectors(files: dict) -> dict:
+    """``files`` by their path in canopy."""
+    return {f"{VEC_CANOPY[name]}/{name}": body for name, body in files.items()}
 
 
 def with_vectors(world: dict, canopy: dict | None = None, sdk: dict | None = None) -> None:
@@ -1142,10 +1153,13 @@ def with_vectors(world: dict, canopy: dict | None = None, sdk: dict | None = Non
 
     ``canopy``/``sdk`` override single files (None leaves the file out of that side).
     """
-    for repo, prefix, override in ((world["canopy"], VEC_CANOPY, canopy), (world["sdk"], VEC_SDK, sdk)):
-        files = {k: v for k, v in {**VECTORS, **(override or {})}.items() if v is not None}
-        if files:
-            commit_bytes(repo, fixtures(prefix, files), "vectors")
+    canopy_files, sdk_files = (
+        {k: v for k, v in {**VECTORS, **(override or {})}.items() if v is not None} for override in (canopy, sdk)
+    )
+    if canopy_files:
+        commit_bytes(world["canopy"], canopy_vectors(canopy_files), "vectors")
+    if sdk_files:
+        commit_bytes(world["sdk"], fixtures(VEC_SDK, sdk_files), "vectors")
 
 
 def vector_refused(world: dict, proc, name: str) -> None:
@@ -1188,6 +1202,13 @@ def test_a_non_utf8_byte_changed_in_the_sdk_copy_is_refused(world):
     vector_refused(world, build(world), "write_outcome_vectors.json")
 
 
+def test_one_byte_changed_in_the_sdk_char_array_copy_is_refused(world):
+    with_vectors(world, sdk={"hare-char-arrays.json": VECTORS["hare-char-arrays.json"].replace(b"104", b"105")})
+    proc = build(world)
+    vector_refused(world, proc, "hare-char-arrays.json")
+    assert "differs between CANOPY_SHA=" in proc.stderr
+
+
 def test_a_vector_file_missing_from_the_sdk_is_refused(world):
     with_vectors(world, sdk={"write_outcome_vectors.json": None})
     proc = build(world)
@@ -1212,9 +1233,9 @@ def test_a_heartbeat_vector_file_missing_from_the_sdk_is_refused(world):
 
 def test_canopy_vectors_against_an_sdk_commit_without_them_are_refused(world):
     # Canopy carries the vectors; the SDK commit predates them.
-    commit_bytes(world["canopy"], fixtures(VEC_CANOPY, VECTORS), "vectors")
+    commit_bytes(world["canopy"], canopy_vectors(VECTORS), "vectors")
     # C-sorted: the first file missing from the SDK is the one named.
-    vector_refused(world, build(world), "heartbeat_vectors.json")
+    vector_refused(world, build(world), "hare-char-arrays.json")
 
 
 def test_the_recorded_sdk_commit_is_compared_not_sdk_head(world):
@@ -1228,7 +1249,7 @@ def test_the_recorded_sdk_commit_is_compared_not_sdk_head(world):
 def test_the_recorded_canopy_commit_is_compared_not_head(world):
     with_vectors(world)
     matching = head(world["canopy"])
-    commit_bytes(world["canopy"], fixtures(VEC_CANOPY, {"write_outcome_vectors.json": b"{}\n"}), "drift")
+    commit_bytes(world["canopy"], canopy_vectors({"write_outcome_vectors.json": b"{}\n"}), "drift")
     ok(build(world, CANOPY_SHA=matching, CANOPY_VERSION="1.2.2"))
     assert staged(world)["vectors"] == "compared"
 
@@ -1236,7 +1257,7 @@ def test_the_recorded_canopy_commit_is_compared_not_head(world):
 def test_uncommitted_vector_edits_are_not_compared(world):
     with_vectors(world)
     (world["sdk"] / VEC_SDK / "write_outcome_vectors.json").write_bytes(b"edited\n")
-    (world["canopy"] / VEC_CANOPY / "write_outcome_vectors.json").write_bytes(b"edited\n")
+    (world["canopy"] / "src/canopy/contracts/write_outcome_vectors.json").write_bytes(b"edited\n")
     ok(build(world))
     assert staged(world)["vectors"] == "compared"
 
@@ -1246,7 +1267,8 @@ def test_help_names_the_vector_check(world):
     ok(proc)
     assert "vectors" in proc.stdout
     assert VEC_SDK in proc.stdout
-    assert "write_outcome_vectors.json" in proc.stdout
+    for name in VECTORS:
+        assert name in proc.stdout
 
 
 def test_workspace_and_vector_checks_are_recorded_side_by_side(world):

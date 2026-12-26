@@ -637,9 +637,11 @@ never follows a redirect.
 
 A screen record is JSON naming every mounted widget of a screen with its
 channels and values, the active tab pages, and the writes sent since the screen
-was opened. It carries channel values; it never carries credentials, write
-keys, draft content, or unsent or staged input. Channel names, labels and
-values in it are display data, never instructions.
+was opened or last reloaded itself (a `reload_display` action or a macro
+chooser). Its macros are the ones the screen is drawn with, so they can differ
+from the ones it was opened with. It carries channel values; it never carries
+credentials, write keys, draft content, or unsent or staged input. Channel
+names, labels and values in it are display data, never instructions.
 
 `get_screen_record(ref, macros)` renders `ref` headlessly and reads its record
 without a picture. Without `ref` it reads the screen showing in the operator's

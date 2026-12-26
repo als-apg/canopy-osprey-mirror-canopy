@@ -26,7 +26,9 @@ from canopy_mcp.screens import visits, props_of, has_macro, substitute, is_unres
 from canopy_mcp.channels import (
     LOC_PREFIX,
     CHANNEL_KEY,
-    WRITE_PV_ACTION,
+    CHANNEL_ACTIONS,
+    WRITING_ACTIONS,
+    action_targets,
     written_channels,
 )
 from canopy_mcp.check.refs import (
@@ -58,7 +60,11 @@ __all__ = [
 
 
 class WriteBinding(TypedDict):
-    """One PV a screen can write. ``top`` is the top-level screen the row was reached from."""
+    """One thing a screen can write. ``top`` is the top-level screen the row was reached from.
+
+    ``pvAsWritten`` and ``pvResolved`` name a PV, or for the ``kind`` ``apply_staged`` the
+    staging scope and for ``queue_plan`` the plan: these two actions name no PV.
+    """
 
     top: str
     screen: str
@@ -83,35 +89,39 @@ def _read_top(store: DraftStore | Tree, draft_id: str, listing: Collection[str] 
     return doc if isinstance(doc, dict) else None
 
 
-def _may_write(action_type: Any) -> bool:
-    """Whether an action of this (substituted) ``type`` writes a PV, or could once a caller picks its macros."""
+def _writing_types(action_type: Any) -> tuple[str, ...]:
+    """The writing types an action of this substituted ``type`` can be: any, while the type still holds a macro."""
     if not isinstance(action_type, str):
-        return False
-    return action_type.strip() == WRITE_PV_ACTION or has_macro(action_type)
+        return ()
+    if has_macro(action_type):
+        return tuple(WRITING_ACTIONS)
+    action_type = action_type.strip()
+    return (action_type,) if action_type in WRITING_ACTIONS else ()
 
 
 def _written_names(raw: dict[str, Any], props: dict[str, Any]) -> Iterator[tuple[str, str]]:
-    """``(kind, pv as written)`` for every write one node names.
+    """``(kind, name as written)`` for every write one node names.
 
-    A write-capable widget writes its channels but its readbacks
+    A widget that can write names the channels it writes
     (:func:`canopy_mcp.channels.written_channels`). An action is judged on
     its substituted form (so ``type: "$(T)"`` defaulting to ``write_pv`` counts,
-    and one whose type still holds a macro counts too: the caller may pick
-    ``write_pv``), and its ``pvName`` is reported as written.
+    and one whose type still holds a macro counts as every writing type it names
+    a target for: the caller may pick any), and what it writes
+    (:func:`canopy_mcp.channels.action_targets`) is reported as written.
     """
     ntype = raw.get("type")
     raw_props = props_of(raw)
-    yield from ((ntype, name) for _, name in written_channels(ntype, raw_props))
+    written_by_widget = written_channels(ntype, raw_props, rules=raw.get("rules"), substituted=props)
+    yield from ((ntype, name) for _, name in written_by_widget)
     actions, written = props.get("actions"), raw_props.get("actions")
     if not isinstance(actions, list):
         return
     for index, action in enumerate(actions):
-        if not isinstance(action, dict) or not _may_write(action.get("type")):
+        if not isinstance(action, dict):
             continue
         as_written = written[index] if isinstance(written, list) and index < len(written) else action
-        pv = as_written.get("pvName") if isinstance(as_written, dict) else None
-        if isinstance(pv, str):
-            yield WRITE_PV_ACTION, pv
+        for kind in _writing_types(action.get("type")):
+            yield from ((kind, name) for _, name in action_targets(kind, as_written))
 
 
 def list_screen_write_bindings(
@@ -124,12 +134,19 @@ def list_screen_write_bindings(
 
     The screen is expanded in the viewer's mode with no caller macros and with
     ``include_hidden=True``: a rule can show a statically hidden widget, so its
-    bindings count. A row is a ``write_pv`` action's ``pvName`` (``kind``
-    ``write_pv``) or a channel a write-capable widget writes (``kind`` its type,
-    one of ``WRITE_CAPABLE_TYPES``; a ``readbackPV`` is read, never written, and
-    is no row). An action counts when its substituted ``type`` is ``write_pv``
-    or still holds a macro. ``top`` is ``draft_id``; ``screen`` and
-    ``instance`` say where under it the node sits.
+    bindings count. A row is one of two things, with ``kind`` the type of the
+    widget or action:
+
+    - a channel a widget writes. A channel it only reads, such as a
+      ``readbackPV``, is no row.
+    - what an action writes: the PV of a ``write_pv``, each PV of a
+      ``restore_values``, the scope of an ``apply_staged`` (the entries that
+      stage its values have rows of their own) or the plan of a ``queue_plan``.
+      An action counts when its substituted ``type`` is one of
+      :data:`canopy_mcp.channels.WRITING_ACTIONS` or still holds a macro.
+
+    ``top`` is ``draft_id``; ``screen`` and ``instance`` say where under it the
+    node sits.
 
     ``pvResolved`` is the substituted, trimmed name. Only a name that is blank
     as written is no binding: one that comes out blank after substitution is a
@@ -155,6 +172,7 @@ def list_screen_write_bindings(
             if not pv.strip():
                 continue
             resolved = substitute(pv, node["macros"]).strip()
+            names_channel = kind in CHANNEL_ACTIONS or kind not in WRITING_ACTIONS
             row: WriteBinding = {
                 "top": draft_id,
                 "screen": node["screen"],
@@ -163,7 +181,7 @@ def list_screen_write_bindings(
                 "kind": kind,
                 "pvAsWritten": pv,
                 "pvResolved": resolved,
-                "local": resolved.startswith(LOC_PREFIX),
+                "local": names_channel and resolved.startswith(LOC_PREFIX),
                 "unresolvedMacro": not resolved or is_unresolved(pv, resolved, visit.empty_defaults),
             }
             identity = json.dumps(row, sort_keys=True, default=repr)
