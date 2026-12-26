@@ -17,14 +17,14 @@ import json
 import time
 import asyncio
 import logging
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, NamedTuple, runtime_checkable
 from collections import defaultdict
 from collections.abc import Mapping, Callable, Iterable, Awaitable
 
 from canopy.epics.base import PVConnector, Subscription, ConnectorStatement
 from canopy.core.errors import ErrorCode
 from canopy.hare.config import HareConfig
-from canopy.contracts.pv import PVMeta, PVValue, PVWriteValue
+from canopy.contracts.pv import PVMeta, PVValue, PVWriteValue, CharArrayValue
 from canopy.contracts.sample import AlarmSeverity
 from canopy.epics.pv_protocol import InvalidPVName, validate_pv_name
 from canopy.hare.services.subscriptions import SubscriptionRegistry
@@ -51,6 +51,15 @@ class ClientChannel(Protocol):
 
     async def send_json(self, data) -> None: ...
     async def close(self) -> None: ...
+
+
+class _ReadyPV(NamedTuple):
+    """A ready PV as one flush snapshots it: its seed lock, its value, and the dumped value and metadata."""
+
+    lock: asyncio.Lock
+    value: PVValue | None
+    value_payload: dict | None
+    meta_payload: dict | None
 
 
 class PVBroker:
@@ -292,7 +301,9 @@ class PVBroker:
             )
         return accepted
 
-    async def subscribe(self, client_id: str, pvs: list[str]) -> list[str]:
+    async def subscribe(
+        self, client_id: str, pvs: list[str], *, char_arrays: Literal["numbers"] | None = None
+    ) -> list[str]:
         """Subscribe a client to PVs and send it their cached values and metadata.
 
         Invalid names and names past the caps are dropped rather than raised, so
@@ -318,6 +329,13 @@ class PVBroker:
             Identifier of a client registered with `add_client`.
         pvs : list[str]
             Requested PV names; may contain duplicates and invalid names.
+        char_arrays : Literal["numbers"] | None, optional
+            ``"numbers"`` holds the accepted PVs in the numbers form: the
+            client's ``initial`` and ``diff`` frames then also carry
+            ``numbers[pv]``, the bytes of a CA CHAR array value. ``None`` (the
+            default) sets them back to the default form, whose frames have no
+            such key. The ``initial`` frame sent at once is in the form asked,
+            also for a PV the client already holds.
 
         Returns
         -------
@@ -342,7 +360,7 @@ class PVBroker:
         if not pvs:
             return []
         previously_subscribed = self._registry.client_pvs(client_id)
-        newly = self._registry.subscribe(client_id, pvs)
+        newly = self._registry.subscribe(client_id, pvs, numbers=char_arrays == "numbers")
         for pv in pvs:
             self._seed_locks.setdefault(pv, asyncio.Lock())
         self._cancel_release(newly)
@@ -372,9 +390,12 @@ class PVBroker:
             client_id,
             {pv: self._latest[pv].model_dump(by_alias=True) for pv in pvs if pv in self._latest},
             {pv: self._meta[pv].model_dump(by_alias=True) for pv in pvs if pv in self._meta},
+            self._numbers_for(client_id, {pv: self._latest[pv] for pv in pvs if pv in self._latest}),
         )
 
-    async def _send_initial_frame(self, client_id: str, data: dict[str, dict], meta: dict[str, dict]) -> None:
+    async def _send_initial_frame(
+        self, client_id: str, data: dict[str, dict], meta: dict[str, dict], numbers: dict[str, dict]
+    ) -> None:
         """Send a client one ``initial`` frame with these value and metadata payloads.
 
         The one place an ``initial`` frame is built, for the reply to a
@@ -388,10 +409,43 @@ class PVBroker:
             Dumped ``PVValue`` payloads, by PV.
         meta : dict[str, dict]
             Dumped ``PVMeta`` payloads, by PV.
+        numbers : dict[str, dict]
+            Numbers-form payloads, by PV (see `_numbers_for`); the frame has no
+            ``numbers`` key when there are none.
         """
         if not data and not meta:
             return
-        await self._send(client_id, {"type": "initial", "data": data, "meta": meta, "count": len(data)})
+        frame = {"type": "initial", "data": data, "meta": meta, "count": len(data)}
+        if numbers:
+            frame["numbers"] = numbers
+        await self._send(client_id, frame)
+
+    def _numbers_for(self, client_id: str, values: Mapping[str, PVValue]) -> dict[str, dict]:
+        """The numbers-form payload of each value carrying CHAR bytes whose PV the client holds in that form.
+
+        Read when a frame is built, so a client that changed a PV's form while a
+        flush was sending gets the form it asked for last. Each payload is built
+        for the first client that takes it and shared with the others (see
+        `CharArrayValue.numbers_payload`); a value nobody takes in that form is never
+        converted.
+
+        Parameters
+        ----------
+        client_id : str
+            Identifier of a client registered with `add_client`.
+        values : Mapping[str, PVValue]
+            The values the frame carries, by PV.
+
+        Returns
+        -------
+        dict[str, dict]
+            The frame's ``numbers`` entry; empty when no value qualifies.
+        """
+        return {
+            pv: value.numbers_payload
+            for pv, value in values.items()
+            if isinstance(value, CharArrayValue) and self._registry.wants_numbers(client_id, pv)
+        }
 
     def _schedule_seed(self, pv: str) -> None:
         """Start whatever a just-subscribed PV still needs: a connect timer or a describe.
@@ -985,7 +1039,7 @@ class PVBroker:
             # payloads come from the same instant and each PV is dumped once
             # however many clients receive it.
             diff_payloads = {pv: value.model_dump(by_alias=True) for pv, value in updates.items()}
-            ready: dict[str, tuple[asyncio.Lock, dict | None, dict | None]] = {}
+            ready: dict[str, _ReadyPV] = {}
             # Ready PVs whose initial value is the very update buffered for the diff.
             in_both: set[str] = set()
             for pv in pending:
@@ -1000,7 +1054,8 @@ class PVBroker:
                     value_payload = diff_payloads[pv]
                 else:
                     value_payload = None if value is None else value.model_dump(by_alias=True)
-                ready[pv] = (lock, value_payload, None if meta is None else meta.model_dump(by_alias=True))
+                meta_payload = None if meta is None else meta.model_dump(by_alias=True)
+                ready[pv] = _ReadyPV(lock, value, value_payload, meta_payload)
             per_client_initial: dict[str, list[str]] = defaultdict(list)
             for pv in ready:
                 for client_id in self._registry.subscribers(pv):
@@ -1026,6 +1081,7 @@ class PVBroker:
                     client_id,
                     per_client_initial.get(client_id, []),
                     per_client_diff.get(client_id),
+                    updates,
                     ready,
                     marker=client_id in marked,
                 )
@@ -1046,7 +1102,8 @@ class PVBroker:
         client_id: str,
         initial_pvs: list[str],
         diff: dict[str, dict] | None,
-        ready: dict[str, tuple[asyncio.Lock, dict | None, dict | None]],
+        updates: Mapping[str, PVValue],
+        ready: dict[str, _ReadyPV],
         *,
         marker: bool = False,
     ) -> None:
@@ -1060,7 +1117,9 @@ class PVBroker:
             Ready PVs the client was subscribed to at snapshot time.
         diff : dict[str, dict] | None
             The client's diff payloads, by PV, or ``None`` when it has none.
-        ready : dict[str, tuple[asyncio.Lock, dict | None, dict | None]]
+        updates : Mapping[str, PVValue]
+            The values the flush's diff payloads were dumped from, by PV.
+        ready : dict[str, _ReadyPV]
             The flush's snapshot of ready PVs, as `_send_ready` takes it.
         marker : bool, optional
             Whether the client's channel asks for a ``flush`` marker (see
@@ -1071,13 +1130,15 @@ class PVBroker:
         for offset in range(0, len(initial_pvs), cap):
             await self._send_ready(client_id, initial_pvs[offset : offset + cap], ready)
         if diff:
-            await self._send(client_id, {"type": "diff", "data": diff, "count": len(diff), "timestamp": time.time()})
+            frame = {"type": "diff", "data": diff, "count": len(diff), "timestamp": time.time()}
+            numbers = self._numbers_for(client_id, {pv: updates[pv] for pv in diff})
+            if numbers:
+                frame["numbers"] = numbers
+            await self._send(client_id, frame)
         if marker:
             await self._send(client_id, {"type": "flush", "timestamp": time.time()})
 
-    async def _send_ready(
-        self, client_id: str, pvs: list[str], ready: dict[str, tuple[asyncio.Lock, dict | None, dict | None]]
-    ) -> None:
+    async def _send_ready(self, client_id: str, pvs: list[str], ready: dict[str, _ReadyPV]) -> None:
         """Send a client one ``initial`` frame with the snapshot of the given ready PVs it still holds.
 
         PVs released, or no longer subscribed by the client, since the snapshot
@@ -1089,21 +1150,23 @@ class PVBroker:
             Identifier of a client registered with `add_client`.
         pvs : list[str]
             Ready PVs queued for this client, at most ``initial_frame_max_pvs``.
-        ready : dict[str, tuple[asyncio.Lock, dict | None, dict | None]]
+        ready : dict[str, _ReadyPV]
             Per PV, the seed lock it was queued under and its value and
-            metadata payloads at snapshot time.
+            metadata at snapshot time.
         """
         data: dict[str, dict] = {}
         meta: dict[str, dict] = {}
+        values: dict[str, PVValue] = {}
         for pv in pvs:
-            lock, value, pv_meta = ready[pv]
+            lock, value, value_payload, meta_payload = ready[pv]
             if self._seed_locks.get(pv) is not lock or not self._registry.is_subscribed(client_id, pv):
                 continue
-            if value is not None:
-                data[pv] = value
-            if pv_meta is not None:
-                meta[pv] = pv_meta
-        await self._send_initial_frame(client_id, data, meta)
+            if value is not None and value_payload is not None:
+                data[pv] = value_payload
+                values[pv] = value
+            if meta_payload is not None:
+                meta[pv] = meta_payload
+        await self._send_initial_frame(client_id, data, meta, self._numbers_for(client_id, values))
 
     async def _heartbeat_loop(self) -> None:
         while self._running:
