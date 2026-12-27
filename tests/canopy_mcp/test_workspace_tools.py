@@ -37,10 +37,21 @@ from canopy_mcp.server import (
     workspace_snapshot,
     set_workspace_tools,
 )
-from canopy_mcp.workspace import AS, VERBS, PROTOCOL, REFUSAL_REASONS, Hub
+from canopy_mcp.workspace import (
+    AS,
+    SHOWS,
+    VERBS,
+    PROTOCOL,
+    REFUSAL_REASONS,
+    Hub,
+    WorkspaceError,
+)
 
 from .test_workspace_hub import SAMPLE, REFUSALS, SCENARIOS, Replay, matches
 
+VECTORS = Path(__file__).parent / "fixtures" / "workspace"
+RECORD_REASONS = ("not_found", "tool_missing", "settings_version", "open_failed", "no_answer")
+SOURCE = "1-20261224-orbit"
 COLLECTIONS = Path(__file__).parent / "fixtures" / "collections" / "valid"
 PHRASE = "the CANOPY workspace: tabs and tiles inside the CANOPY panel"
 FOCUS = {"cmd": "focus", "args": {"key": "library/linac/LinacView?SR=1"}}
@@ -319,6 +330,127 @@ async def test_workspace_tools_results_after_a_window_post(tmp_path: Path, monke
     assert list(sent)[-1] == "batch" and "collections" in sent and "sidebar" in sent
 
 
+# --- a tool opened from a record -----------------------------------------------------------------
+
+
+def _open_tool(**args: Any) -> dict[str, Any]:
+    return {"cmd": "open_tool", "args": {"tool": "waveform", **args}}
+
+
+@pytest.mark.usefixtures("offered")
+@pytest.mark.parametrize("show", SHOWS, ids=lambda show: f"show-{show}")  # an id "live" is the live marker
+async def test_workspace_tools_open_tool_sends_the_record_to_the_window(show: str, monkeypatch: pytest.MonkeyPatch):
+    _, stream = _claimed(monkeypatch)
+    command = _open_tool(record=SOURCE, show=show)
+    async with Client(mcp) as client:
+        sent = await _call(client, "set_workspace", commands=[command], wait_s=0)
+    assert sent["batch"]["status"] == "pending"
+    [batch] = [e for e in stream.drain() if e["event"] == "batch"]
+    assert batch["data"]["commands"] == [{"id": "c-e1-1", **command}]
+
+
+PAIR = "open_tool takes record and show together"
+EITHER = "open_tool takes query, or record with show, not both"
+SHOW = "show must be one of live, recorded"
+FORM = "record must be a source id <n>-<entry id> of at most 256 characters"
+MEMBER = {"tool": "waveform", "record": SOURCE, "show": "live"}
+
+
+@pytest.mark.usefixtures("offered")
+@pytest.mark.parametrize(
+    ("command", "why"),
+    [
+        (_open_tool(record=SOURCE), PAIR),
+        (_open_tool(show="live"), PAIR),
+        (_open_tool(record=SOURCE, show="live", query=""), EITHER),
+        (_open_tool(record=SOURCE, query="pv=A"), EITHER),
+        (_open_tool(show="recorded", query="pv=A"), EITHER),
+        (_open_tool(record=SOURCE, show="tabs"), SHOW),
+        (_open_tool(record=SOURCE, show=None), SHOW),
+        (_open_tool(record="20261224", show="live"), FORM),
+        (_open_tool(record="01-20261224", show="live"), FORM),
+        (_open_tool(record="1-", show="live"), FORM),
+        (_open_tool(record="1-a\u202eb", show="live"), FORM),
+        (_open_tool(record="1-" + "a" * 255, show="live"), FORM),
+        (_open_tool(record=None, show="live"), FORM),
+        ({"cmd": "set_query", "args": {"key": "@trace", "query": "", "record": SOURCE}}, "does not take record"),
+        ({"cmd": "open_set", "args": {"members": [MEMBER], "as": "tabs"}}, "members[0] must be"),
+    ],
+)
+async def test_workspace_tools_a_malformed_record_command_is_refused_with_its_reason(
+    command: dict[str, Any], why: str, monkeypatch: pytest.MonkeyPatch
+):
+    _, stream = _claimed(monkeypatch)
+    async with Client(mcp) as client:
+        batch = (await _call(client, "set_workspace", commands=[command], wait_s=0))["batch"]
+    assert batch["status"] == "refused" and batch["reason"] == "invalid_command"
+    assert why in batch["message"]
+    assert stream.drain() == []
+
+
+@pytest.mark.usefixtures("offered")
+@pytest.mark.parametrize("reason", RECORD_REASONS)
+async def test_workspace_tools_report_why_a_record_did_not_open(reason: str, monkeypatch: pytest.MonkeyPatch):
+    hub, _ = _claimed(monkeypatch)
+    [case] = json.loads((VECTORS / "rejections" / f"{reason}.json").read_text(encoding="ascii"))["cases"]
+    commands = [{"cmd": c["cmd"], "args": c["args"]} for c in case["batch"]["commands"]]
+    async with Client(mcp) as client:
+        sent = await _call(client, "set_workspace", commands=commands, base=case["batch"]["base"], wait_s=0)
+        hub.post_result("w-A", sent["batch"]["id"], 42, SAMPLE["state"], case["results"])
+        done = await _call(client, "set_workspace", commands=commands, batch_id=sent["batch"]["id"], wait_s=0)
+    assert done["batch"] == {"id": "b-e1-1", "status": "done", "results": case["results"]}
+
+
+@pytest.mark.usefixtures("offered")
+async def test_workspace_tools_a_tools_message_comes_without_control_characters(monkeypatch: pytest.MonkeyPatch):
+    hub, _ = _claimed(monkeypatch)
+    command = _open_tool(record=SOURCE, show="live")
+    result = {"id": "c-e1-1", "status": "rejected", "reason": "open_failed", "message": "No\x1b curve\u202e."}
+    async with Client(mcp) as client:
+        await _call(client, "set_workspace", commands=[command], wait_s=0)
+        hub.post_result("w-A", "b-e1-1", 42, SAMPLE["state"], [result])
+        doc = await _call(client, "get_workspace")
+    assert doc["results"][0]["message"] == "No curve."
+
+
+def _state_with_trace(**extra: Any) -> dict[str, Any]:
+    """The sample state, its Data Browser instance with ``extra``."""
+    state = json.loads(json.dumps(SAMPLE["state"]))
+    state["instances"]["@trace"].update(extra)
+    return state
+
+
+@pytest.mark.usefixtures("offered")
+@pytest.mark.parametrize("extra", [{}, *({"record": {"source": SOURCE, "show": show}} for show in SHOWS)])
+async def test_workspace_tools_the_document_names_an_instances_record_only_when_it_has_one(
+    extra: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+):
+    hub, _ = _claimed(monkeypatch)
+    state = _state_with_trace(**extra)
+    hub.report("w-A", 42, True, state)
+    async with Client(mcp) as client:
+        doc = await _call(client, "get_workspace")
+    assert doc["state"]["instances"] == state["instances"]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,
+        SOURCE,
+        {"source": SOURCE},
+        {"source": SOURCE, "show": "both"},
+        {"source": SOURCE, "show": ["live"]},
+        {"source": "orbit", "show": "live"},
+        {"source": SOURCE, "show": "live", "live": True},
+    ],
+)
+def test_workspace_tools_a_state_with_a_malformed_record_is_refused(record: Any):
+    with pytest.raises(WorkspaceError) as refused:
+        Hub(epoch="e1").claim("w-A", 41, True, _state_with_trace(record=record))
+    assert refused.value.code == "invalid_state" and "record" in refused.value.detail
+
+
 # --- the opt-in ------------------------------------------------------------------------------------
 
 
@@ -442,6 +574,17 @@ def test_workspace_tools_text_names_no_retired_verb_or_argument():
     # The verb close is retired in favour of close_tab.
     assert not re.search(r"\bclose\b", commands.replace("close_", "")), "close"
     assert "open_collection {ref, as?" in commands
+
+
+def test_workspace_tools_text_says_how_to_open_a_record_and_change_its_query():
+    read, write, commands = _texts()
+    for show in SHOWS:
+        assert f"open_tool {{tool, record, show: {show}}}" in commands
+    assert "<n>-<entry id>" in commands
+    set_query = commands.split("set_query {key, query}", 1)[1].split("; zoom", 1)[0]
+    assert "record" in set_query and "state.instances" in set_query and "send it whole" in set_query
+    assert "``record`` ``{source, show}``" in read
+    assert "open_failed" in write and "message" in write
 
 
 def test_workspace_tools_text_states_the_tile_rules():

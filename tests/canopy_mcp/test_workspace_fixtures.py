@@ -57,7 +57,14 @@ REJECTION_REASONS = {
     "not_zoomable",
     "operator_busy",
     "stale_state",
+    "not_found",
+    "tool_missing",
+    "settings_version",
+    "open_failed",
+    "no_answer",
 }
+# The reasons an open_tool with a record ends with: the answer to its source id.
+RECORD_REASONS = {"not_found", "tool_missing", "settings_version", "open_failed", "no_answer"}
 REFUSAL_REASONS = {"no_window", "window_hidden", "queue_full", "invalid_command", "stale_state", "unknown_batch"}
 COMMAND_STATUSES = {"applied", "rejected", "skipped", "expired", "lost", "window_gone"}
 BATCH_STATUSES = {"done", "pending", "refused"}
@@ -69,10 +76,12 @@ HUB_BOUNDS = {
     "as-enum",
     "step-enum",
     "tool-enum",
+    "show-enum",
     "arg-type",
     "arg-required",
     "arg-unknown",
     "arg-exclusive",
+    "record-form",
     "source-shape",
     "target-shape",
     "members-shape",
@@ -89,6 +98,7 @@ HUB_BOUNDS = {
 # Bounds with an accepted side the vectors pin as well.
 HUB_BOUNDS_WITH_LIMIT = {
     "command-count",
+    "record-form",
     "target-shape",
     "layout-shape",
     "macro-count",
@@ -128,7 +138,7 @@ ACTIONS = {
     "clock": {"advance"},
 }
 STATE_TOKENS = {"$sample", "$empty"}
-READ_REASONS = {"no_window", "window_hidden", "not_a_screen", "screen_failed", "no_answer"}
+READ_REASONS = {"no_window", "window_hidden", "not_a_screen", "screen_failed", "capture_failed", "no_answer"}
 MAX_RECORD_BYTES = 1048576
 STATE_KEYS = {"tabs", "active", "layout", "zoom", "instances", "toolMru", "labels"}
 BODY_KEYS = {"windowId", "seq", "shown", "state", "truncated"}
@@ -180,10 +190,11 @@ _ENUMS = {
     "as": {"tabs", "side", "layout"},
     "step": {"in", "out", "fit", "actual"},
     "tool": set(TOOLS),
+    "show": {"live", "recorded"},
 }
 _ARGS = {
     "open": ({"ref"}, {"macros"}),
-    "open_tool": ({"tool"}, {"query"}),
+    "open_tool": ({"tool"}, {"query", "record", "show"}),
     "focus": ({"key"}, set()),
     "close_tab": ({"key"}, set()),
     "close_tile": ({"tile"}, set()),
@@ -218,6 +229,14 @@ def _macros_ok(value) -> bool:
 
 def _query_ok(value) -> bool:
     return isinstance(value, str) and len(value.encode("utf-8")) <= MAX_QUERY_BYTES
+
+
+def _source_id_ok(value) -> bool:
+    """``<n>-<entry id>``: a number from 1, a hyphen, an entry id; printable, at most 256 characters."""
+    if not isinstance(value, str) or len(value) > 256 or not value.isprintable():
+        return False
+    number, hyphen, entry = value.partition("-")
+    return re.fullmatch(r"[1-9][0-9]*", number) is not None and hyphen == "-" and entry != ""
 
 
 def _member_ok(value) -> bool:
@@ -306,6 +325,7 @@ def _arg_ok(name: str, value) -> bool:
     checks = {
         "macros": _macros_ok,
         "query": _query_ok,
+        "record": _source_id_ok,
         "source": _source_ok,
         "target": _target_ok,
         "layout": _collection_layout_ok,
@@ -329,6 +349,9 @@ def _command_ok(command) -> bool:
         return False
     if not all(_arg_ok(name, value) for name, value in args.items()):
         return False
+    if command["cmd"] == "open_tool":
+        if ("record" in args) != ("show" in args) or ("record" in args and "query" in args):
+            return False
     if command["cmd"] == "zoom" and len({"step", "percent"} & set(args)) != 1:
         return False
     if command["cmd"] == "open_set":
@@ -447,6 +470,15 @@ def _check_layout(node: dict, keys: list[str], tiles: set[str]) -> None:
         assert isinstance(node["size"], (int, float)) and not isinstance(node["size"], bool) and 0 < node["size"] <= 1
 
 
+def _check_instance(key: str, inst: dict) -> None:
+    assert set(inst) - {"record"} == {"tool", "n", "query", "view"}
+    assert key == (f"@{inst['tool']}" if inst["n"] == 1 else f"@{inst['tool']}/{inst['n']}")
+    assert len(inst["query"].encode()) <= MAX_QUERY_BYTES and inst["query"].isascii()
+    if "record" in inst:
+        assert set(inst["record"]) == {"source", "show"}
+        assert _source_id_ok(inst["record"]["source"]) and inst["record"]["show"] in _ENUMS["show"]
+
+
 def _check_state(state: dict) -> None:
     assert set(state) == STATE_KEYS
     assert len(state["tabs"]) <= MAX_TABS
@@ -465,9 +497,7 @@ def _check_state(state: dict) -> None:
     tools = {k for k in keys if k.startswith("@")}
     assert set(state["instances"]) == tools
     for key, inst in state["instances"].items():
-        assert set(inst) == {"tool", "n", "query", "view"}
-        assert key == (f"@{inst['tool']}" if inst["n"] == 1 else f"@{inst['tool']}/{inst['n']}")
-        assert len(inst["query"].encode()) <= MAX_QUERY_BYTES and inst["query"].isascii()
+        _check_instance(key, inst)
     screens = {k.split("?", 1)[0] for k in keys if not k.startswith("@")}
     assert set(state["zoom"]) <= screens
     for zoom in state["zoom"].values():
@@ -503,6 +533,17 @@ def test_workspace_fixtures_oversize_reduces_to_the_reduced_form():
     expected["truncated"] = True
     assert REDUCED == expected
     assert _compact_bytes(REDUCED) <= MAX_BODY_BYTES
+
+
+def test_workspace_fixtures_reports_carry_an_instance_with_and_without_a_record():
+    states = [
+        case["request"]["body"]["state"]
+        for case in ROUTE_DOCS["report"]["cases"]
+        if case["expect"]["status"] == 204 and isinstance(case["request"]["body"].get("state"), dict)
+    ]
+    for state in states:
+        _check_state(state)
+    assert {"record" in inst for state in states for inst in state["instances"].values()} == {True, False}
 
 
 # --- collections.shown -------------------------------------------------------------------
@@ -544,8 +585,35 @@ def test_workspace_fixtures_command_vector_per_verb(verb: str):
             assert set(case["after"]) <= {"tabs", "active"}
             if "active" in case["after"] and case["after"]["active"] is not None:
                 assert case["after"]["active"] in case["after"]["tabs"]
+        if "instance" in case:
+            _check_instance(result.get("key") or case["command"]["args"]["key"], case["instance"])
         assert set(_context(case)) == set(CONTEXT)
     assert seen == VERBS[verb], "every extra appears in a case"
+
+
+def test_workspace_fixtures_a_record_opens_live_and_recorded_with_the_tools_query():
+    shows = set()
+    for case in COMMANDS["open_tool"]["cases"]:
+        args = case["command"]["args"]
+        if "record" not in args:
+            assert "instance" not in case, case["name"]
+            continue
+        shows.add(args["show"])
+        answer = CONTEXT["records"][args["record"]]
+        assert answer["tool"] == args["tool"]
+        assert case["instance"]["query"] == answer[args["show"]]
+        assert case["instance"]["record"] == {"source": args["record"], "show": args["show"]}
+    assert shows == {"live", "recorded"}
+
+
+def test_workspace_fixtures_set_query_keeps_the_record():
+    cases = [case for case in COMMANDS["set_query"]["cases"] if "instance" in case]
+    assert cases
+    for case in cases:
+        args, state = case["command"]["args"], _context(case)["state"]
+        _check_state(state)
+        assert case["result"]["previous_query"] == state["instances"][args["key"]]["query"]
+        assert case["instance"] == {**state["instances"][args["key"]], "query": args["query"]}
 
 
 def _layout_tiles(node) -> set[str]:
@@ -599,6 +667,16 @@ def test_workspace_fixtures_rejection_vector_per_reason(reason: str):
         assert _hub_accepts(step), f"{case['name']}: a rejection vector must pass the hub's shape check"
         _check_results(batch, case["results"], reason)
         assert set(_context(case)) == set(CONTEXT)
+
+
+@pytest.mark.parametrize("reason", sorted(RECORD_REASONS))
+def test_workspace_fixtures_a_record_reason_is_the_answer_to_its_source(reason: str):
+    for case in REJECTIONS[reason]["cases"]:
+        [command] = [c for c in case["batch"]["commands"] if c["cmd"] == "open_tool"]
+        [result] = [r for r in case["results"] if r["id"] == command["id"]]
+        fails = CONTEXT["records"][command["args"]["record"]]["fails"]
+        assert result == {"id": command["id"], "status": "rejected", **fails}
+        assert fails["reason"] == reason and ("message" in fails) == (reason == "open_failed")
 
 
 def test_workspace_fixtures_invalid_args_names_every_viewer_bound():

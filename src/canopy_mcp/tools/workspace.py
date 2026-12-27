@@ -82,9 +82,10 @@ async def get_workspace() -> dict[str, Any]:
     Returns ``protocol`` (1), ``epoch`` (changes when the server restarts: re-read before acting),
     ``activeWindow`` (``null`` when no window is open), ``connected``, ``shown``, ``seq`` and
     ``state``: ``tabs`` (each ``key``, ``kind`` screen or tool, ``canBack``, ``canForward``),
-    ``active`` key, ``layout``, ``zoom`` of open screens, tool ``instances`` with their queries,
-    ``toolMru`` and ``labels``. ``state.layout`` is the dock as tiles with tabs, ``null`` only
-    while no tab is open: a tile is ``{tile, tabs, showing, size?}`` (``tile`` its tile id,
+    ``active`` key, ``layout``, ``zoom`` of open screens, tool ``instances`` with their queries
+    (and ``record`` ``{source, show}`` on a tab that shows a logged view), ``toolMru`` and
+    ``labels``. ``state.layout`` is the dock as tiles with tabs, ``null`` only while no tab is
+    open: a tile is ``{tile, tabs, showing, size?}`` (``tile`` its tile id,
     ``tabs`` its tab keys in bar order, ``showing`` the one on view), a split is
     ``{split: row|column, items, size?}``, and a single tile may be the whole layout. Also
     ``collections.shown`` (the collection refs the sidebar shows), ``sidebar.pinned`` and
@@ -103,8 +104,11 @@ async def set_workspace(
         Field(
             description="1 to 20 commands {cmd, args}, applied in order; the first rejection skips the rest. "
             "A member is {ref, macros?} (a screen) or {tool: trace|correlation|waveform, query?} (a tool). Verbs: "
-            "open {ref, macros?} and open_tool {tool, query?} (a new tab in the focused tile; already open: "
-            "shown where it is; open_tool reuses an instance showing query); focus {key}; close_tab {key}; "
+            "open {ref, macros?} and open_tool {tool, query? | record, show} (a new tab in the focused tile; "
+            "already open: shown where it is; open_tool reuses an instance showing query); "
+            "open_tool {tool, record, show: live} reopens a logged tool view with live data; "
+            "open_tool {tool, record, show: recorded} shows the data it was logged with "
+            "(record is the record's source id, <n>-<entry id>); focus {key}; close_tab {key}; "
             "close_tile {tile}; close_others / close_right {key} (within the tab's tile); close_all; reopen {id?}; "
             "back / forward {key}; drop {source, target}: source {new: member} | {tab: key} | {tile: id}, target "
             "{tile, zone: centre} (add as a tab) | {tile, zone: tab, index} (a tab at that position in the tile's bar) "
@@ -112,7 +116,9 @@ async def set_workspace(
             "tile and its neighbour on that side) | {outer: left|right|top|bottom} (a third of the whole dock); "
             "open_set {members, as: tabs|side|layout, layout? (exactly with as layout: tiles' tabs are member "
             "indexes)}; open_collection {ref, as?: tabs|side|layout} (default: its saved layout, else side); "
-            "set_query {key, query}; zoom {key, step: in|out|fit|actual | percent: 10-400}; reset_layout. "
+            "set_query {key, query} (to add live curves or change switches on a tab with a record, take its query "
+            "from state.instances, change it and send it whole: a missing key means its default); "
+            "zoom {key, step: in|out|fit|actual | percent: 10-400}; reset_layout. "
             "A command naming a tile id (close_tile; drop from a tile or onto a tile or border) needs base. "
             "The resulting layout is the returned document's state.layout."
         ),
@@ -136,9 +142,9 @@ async def set_workspace(
 
     The batch goes to that window and nowhere else. Returns the ``get_workspace`` document plus
     ``batch``: ``{id, status, reason?, results}``. ``status`` is ``done`` (each result ``applied``
-    with ``changed``, or ``rejected`` with a ``reason``, ``skipped``, ``expired``, ``lost`` or
-    ``window_gone``), ``pending`` (not answered within ``wait_s``: send the same ``batch_id`` or read
-    ``results`` of ``get_workspace`` later) or ``refused`` with ``reason`` ``no_window``,
+    with ``changed``, or ``rejected`` with a ``reason`` and for ``open_failed`` the tool's
+    ``message``, ``skipped``, ``expired``, ``lost`` or ``window_gone``), ``pending`` (not answered within ``wait_s``:
+    send the same ``batch_id`` or read ``results`` of ``get_workspace`` later) or ``refused`` with ``reason`` ``no_window``,
     ``window_hidden``, ``queue_full``, ``invalid_command``, ``stale_state`` or ``unknown_batch``;
     a refused batch changed nothing. The layout the batch leaves is the returned document's
     ``state.layout`` (read tile ids from there, never guess them); new tabs get their keys from

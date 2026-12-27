@@ -21,7 +21,7 @@ from starlette.testclient import TestClient
 import canopy_mcp.workspace as hubs
 from canopy_mcp.app import create_app
 from canopy_mcp.config import Settings
-from canopy_mcp.workspace import Hub
+from canopy_mcp.workspace import MAX_IMAGE_BYTES, MAX_RECORD_BYTES, Hub
 from canopy_mcp.shared_library import library_config
 from canopy_mcp.workspace_routes import (
     MAX_BODY_BYTES,
@@ -30,7 +30,7 @@ from canopy_mcp.workspace_routes import (
     build_workspace_routes,
 )
 
-from .test_workspace_hub import ROUTES, Replay, _load, _state, matches
+from .test_workspace_hub import ROUTES, RECORD_TEXT, Replay, png, _load, _state, matches
 
 FIXTURE_DIST = Path(__file__).parent / "fixtures" / "dist"
 SAMPLE_BODY = {"windowId": "w-A", "seq": 41, "shown": True, "state": "$sample"}
@@ -98,13 +98,21 @@ def _parse_events(text: str) -> list[dict[str, Any]]:
 class Exchange:
     """One request driven at the ASGI level; the client goes away only on :meth:`close`."""
 
-    def __init__(self, app, method: str, url: str, headers: dict[str, str] | None, body: bytes | None) -> None:
+    def __init__(
+        self,
+        app,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None,
+        body: bytes | None,
+        content_type: str = "application/json",
+    ) -> None:
         path, _, query = url.partition("?")
         raw_headers = [(b"host", b"127.0.0.1")]
         for name, value in (headers or {}).items():
             raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
         if body is not None:
-            raw_headers.append((b"content-type", b"application/json"))
+            raw_headers.append((b"content-type", content_type.encode("latin-1")))
             raw_headers.append((b"content-length", str(len(body)).encode()))
         self.scope = {
             "type": "http",
@@ -343,14 +351,11 @@ async def test_workspace_routes_record_answer_is_json_and_reaches_the_read_uncha
     assert stream is not None
     reading = asyncio.create_task(hub.read_record())
     await asyncio.sleep(0)
-    assert stream.drain()[-1] == {"event": "read_record", "data": {"id": "r-e1-1"}}
+    assert stream.drain()[-1] == {"event": "read_record", "data": {"id": "r-e1-1", "image": True}}
     app = _app(tmp_path)
     text = '{"unit":"\u00b5A","value":5e-7}'.encode()
     url = _url("active/w-A/record?id=r-e1-1")
-    plain = Exchange(app, "POST", url, None, text)
-    plain.scope["headers"] = [h for h in plain.scope["headers"] if h[0] != b"content-type"]
-    plain.scope["headers"].append((b"content-type", b"text/plain"))
-    # Exchange starts its request at once; the media type is set before the task first runs.
+    plain = Exchange(app, "POST", url, None, text, "text/plain")
     await plain.until()
     assert (plain.status, plain.json()["code"]) == (415, "unsupported_media_type")
     await plain.close()
@@ -359,6 +364,150 @@ async def test_workspace_routes_record_answer_is_json_and_reaches_the_read_uncha
     assert answer.status == 204, answer.text
     await answer.close()
     assert await asyncio.wait_for(reading, 1) == {"record": text}
+
+
+# --- the answer with a picture ------------------------------------------------------------
+
+BOUNDARY = "----CanopyFormBoundary7MA4"
+FORM = f"multipart/form-data; boundary={BOUNDARY}"
+
+
+def _part(name: str, data: bytes, media: str | None = None) -> bytes:
+    """One part as a browser's ``FormData`` writes it: a Blob gets a file name, a string does not."""
+    lines = [f'Content-Disposition: form-data; name="{name}"' + ('; filename="blob"' if media else "")]
+    if media:
+        lines.append(f"Content-Type: {media}")
+    return "\r\n".join([f"--{BOUNDARY}", *lines, "", ""]).encode() + data + b"\r\n"
+
+
+def _form(*parts: bytes) -> bytes:
+    return b"".join(parts) + f"--{BOUNDARY}--\r\n".encode()
+
+
+def _answer_form(record: bytes = RECORD_TEXT, image: bytes = png()) -> bytes:
+    return _form(_part("record", record, "application/json"), _part("image", image, "image/png"))
+
+
+class _Asked:
+    """A read open on window ``w-A`` of a real app."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.hub = hubs._hub = Hub(epoch="e1")
+        self.hub.claim("w-A", 41, True, _state("$sample"))
+        assert self.hub.connect("w-A") is not None
+        self.app = _app(tmp_path)
+        self.reading = asyncio.create_task(self.hub.read_record())
+
+    async def post(
+        self,
+        body: bytes,
+        content_type: str = FORM,
+        *,
+        path: str = "active/w-A/record?id=r-e1-1",
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int | None, str | None]:
+        await asyncio.sleep(0)
+        exchange = Exchange(self.app, "POST", _url(path), headers, body, content_type)
+        await exchange.until()
+        await exchange.close()
+        return exchange.status, None if exchange.status == 204 else exchange.json()["code"]
+
+    async def outcome(self) -> dict[str, Any]:
+        return await asyncio.wait_for(self.reading, 1)
+
+
+# Bytes a text field would not give back: not UTF-8, and a piece of the boundary.
+AWKWARD = b'{"a":"\xff\xfe"}\r\n------CanopyForm\r\n'
+
+
+@pytest.mark.parametrize("media", ["application/json", None])
+@pytest.mark.parametrize("image", [png(), png(MAX_IMAGE_BYTES)], ids=["small", "at-the-limit"])
+async def test_workspace_routes_record_and_picture_reach_the_read_unchanged(tmp_path: Path, media, image: bytes):
+    asked = _Asked(tmp_path)
+    body = _form(_part("image", image, "image/png"), _part("record", AWKWARD, media))
+    assert await asked.post(body) == (204, None)
+    assert await asked.outcome() == {"record": AWKWARD, "image": image}
+
+
+async def test_workspace_routes_largest_record_and_picture_go_together(tmp_path: Path):
+    asked = _Asked(tmp_path)
+    body = _answer_form(b" " * MAX_RECORD_BYTES, png(MAX_IMAGE_BYTES))
+    assert len(body) < 4 * 1024 * 1024
+    assert await asked.post(body) == (204, None)
+    outcome = await asked.outcome()
+    assert (len(outcome["record"]), len(outcome["image"])) == (MAX_RECORD_BYTES, MAX_IMAGE_BYTES)
+
+
+BAD_FORMS = {
+    "picture-too-large": (_answer_form(image=png(MAX_IMAGE_BYTES + 1)), FORM, (413, "too_large")),
+    "record-too-large": (_answer_form(b" " * (MAX_RECORD_BYTES + 1)), FORM, (413, "too_large")),
+    "body-too-large": (_answer_form(b" " * MAX_RECORD_BYTES, png(4 * 1024 * 1024)), FORM, (413, "too_large")),
+    "not-a-png": (_answer_form(image=b"GIF89a" + b"\x00" * 64), FORM, (422, "invalid_answer")),
+    "empty-picture": (_answer_form(image=b""), FORM, (422, "invalid_answer")),
+    "empty-record": (_answer_form(b""), FORM, (422, "invalid_answer")),
+    "no-record": (_form(_part("image", png(), "image/png")), FORM, (422, "invalid_answer")),
+    "no-picture": (_form(_part("record", RECORD_TEXT, "application/json")), FORM, (422, "invalid_answer")),
+    "no-parts": (_form(), FORM, (422, "invalid_answer")),
+    "record-twice": (
+        _form(_part("record", RECORD_TEXT), _part("record", RECORD_TEXT), _part("image", png(), "image/png")),
+        FORM,
+        (422, "invalid_answer"),
+    ),
+    "unknown-part": (
+        _form(_part("record", RECORD_TEXT), _part("image", png(), "image/png"), _part("note", b"x")),
+        FORM,
+        (422, "invalid_answer"),
+    ),
+    "part-without-a-name": (
+        _form(f"--{BOUNDARY}\r\nContent-Type: image/png\r\n\r\nx\r\n".encode()),
+        FORM,
+        (422, "invalid_answer"),
+    ),
+    "cut-off": (_answer_form()[: -len(BOUNDARY) - 8], FORM, (422, "invalid_answer")),
+    "not-multipart": (RECORD_TEXT, FORM, (422, "invalid_answer")),
+    "no-boundary": (_answer_form(), "multipart/form-data", (422, "invalid_answer")),
+    "long-boundary": (_answer_form(), "multipart/form-data; boundary=" + "x" * 300, (422, "invalid_answer")),
+    "other-multipart": (_answer_form(), f"multipart/mixed; boundary={BOUNDARY}", (415, "unsupported_media_type")),
+}
+
+
+@pytest.mark.parametrize("name", BAD_FORMS)
+async def test_workspace_routes_refused_form_leaves_the_read_open_for_the_record_alone(tmp_path: Path, name: str):
+    body, content_type, refusal = BAD_FORMS[name]
+    asked = _Asked(tmp_path)
+    assert await asked.post(body, content_type) == refusal
+    assert not asked.reading.done()
+    assert await asked.post(RECORD_TEXT, "application/json") == (204, None)
+    assert await asked.outcome() == {"record": RECORD_TEXT}
+
+
+async def test_workspace_routes_form_answers_by_the_read_rules(tmp_path: Path):
+    """The same-site check, the asked window, its id, one answer and the time limit hold for a form too."""
+    asked = _Asked(tmp_path)
+    form = _answer_form()
+    assert await asked.post(form, headers={"Sec-Fetch-Site": "cross-site"}) == (403, "cross_site")
+    assert await asked.post(form, path="active/w-B/record?id=r-e1-1") == (409, "not_asked")
+    assert await asked.post(form, path="active/w-A/record?id=r-e1-9") == (409, "not_asked")
+    rejected = "active/w-A/record?id=r-e1-1&reject=capture_failed"
+    assert await asked.post(form, path=rejected) == (422, "invalid_answer")
+    assert not asked.reading.done()
+    assert await asked.post(form, FORM.replace("multipart/form-data", "Multipart/Form-Data")) == (204, None)
+    assert await asked.post(form) == (409, "not_asked")
+    assert await asked.outcome() == {"record": RECORD_TEXT, "image": png()}
+
+
+async def test_workspace_routes_form_after_the_time_limit_is_not_asked(tmp_path: Path):
+    asked = _Asked(tmp_path)
+    await asyncio.sleep(0)
+    asked.hub.clock = lambda now=asked.hub.clock(): now + hubs.READ_MS
+    assert await asked.post(_answer_form()) == (409, "not_asked")
+    assert await asked.outcome() == {"reason": "no_answer"}
+
+
+async def test_workspace_routes_capture_failed_ends_the_read(tmp_path: Path):
+    asked = _Asked(tmp_path)
+    assert await asked.post(b"", path="active/w-A/record?id=r-e1-1&reject=capture_failed") == (204, None)
+    assert await asked.outcome() == {"reason": "capture_failed"}
 
 
 def test_workspace_routes_stream_without_window_is_204(tmp_path: Path):
