@@ -27,9 +27,13 @@ from canopy_mcp.config import Settings
 from canopy_mcp.server import mcp
 from canopy_mcp.captures import get_capture_store
 from canopy_mcp.workspace import Hub
+from canopy_mcp.screen_record import record_errors
 from canopy_mcp.tools.screen_record import (
+    PARTS,
+    PARTS_OF,
     CHUNK_TEXT_BYTES,
     INLINE_RECORD_BYTES,
+    RecordError,
     page_reply,
     first_reply,
     record_parts,
@@ -44,12 +48,20 @@ from .test_screenshot import (  # noqa: F401  (fixtures used by name)
     stub_server,
     stub_browser,
 )
-from .test_workspace_hub import SAMPLE, Clock, _ready
+from .test_workspace_hub import SAMPLE, Clock, png, _ready
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "record_paging" / "vectors.json"
 VECTORS = json.loads(VECTORS_PATH.read_text(encoding="ascii"))
 RECORDS: dict[str, str] = VECTORS["records"]
+PNG = png()
 COUNTS = ("widgetCount", "writeCount", "channelCount")
+SCREENS = [name for name, text in RECORDS.items() if "kind" not in json.loads(text)]
+TOOL_RECORDS = Path(__file__).parent / "fixtures" / "tool-records"
+# The example records, and those of the vectors, as a window sends them.
+TOOL_TEXTS = {
+    path.stem: json.dumps(json.loads(path.read_text(encoding="utf-8")), ensure_ascii=False, separators=(",", ":"))
+    for path in sorted(TOOL_RECORDS.glob("*.json"))
+} | {name: text for name, text in RECORDS.items() if name not in SCREENS}
 
 Page = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -104,6 +116,25 @@ async def reassemble(page: Page, first: dict[str, Any]) -> tuple[dict[str, Any],
     record["widgets"] = widgets
     record["writes"] = writes
     return record, names, chunked
+
+
+async def reassemble_tool(page: Page, first: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``(record, chunked item texts)`` of a tool's view, read back as an agent would: its curves name the columns."""
+    chunked: list[str] = []
+    if first["header"] is None:
+        (header,) = await _items(page, "header", chunked)
+        assert len(chunks_of(chunked[-1])) == first["headerChunks"]
+    else:
+        header = dict(first["header"])
+    channels = await _items(page, "channels", chunked)
+    curves = await _items(page, "curves", chunked)
+    assert (header.pop("channelCount"), header.pop("curveCount")) == (len(channels), len(curves))
+    more = len(first["channels"]) < len(channels)
+    assert first.get("next") == ({"part": "channels", "offset": len(first["channels"])} if more else None)
+    assert channels[: len(first["channels"])] == first["channels"]
+    ids = dict.fromkeys(column for curve in curves for column in (curve["data"] or {}).values())
+    columns = {column: await _items(page, "column", chunked, column=column) for column in ids}
+    return header | {"channels": channels, "curves": curves, "columns": columns}, chunked
 
 
 def chunks_of(text: str) -> list[str]:
@@ -180,7 +211,7 @@ def test_record_paging_vector(case: dict[str, Any]) -> None:
         assert json.loads(reply) == case["reply"]
 
 
-@pytest.mark.parametrize("name", sorted(RECORDS))
+@pytest.mark.parametrize("name", sorted(SCREENS))
 async def test_the_pages_of_every_vector_record_give_it_back_exactly(name: str, monkeypatch) -> None:
     text = RECORDS[name]
     use(monkeypatch, Settings(drafts_dir=Path("unused")))
@@ -263,6 +294,127 @@ def test_the_header_keeps_the_record_text_of_its_members() -> None:
     )
 
 
+# --- a tool's view ------------------------------------------------------------------------
+
+
+def test_the_kind_of_a_record_decides_its_parts() -> None:
+    assert set(PARTS) == {part for parts in PARTS_OF.values() for part in parts}
+    assert record_parts(RECORDS["small"]).kind == "screen" and record_parts(RECORDS["tool"]).kind == "tool"
+    for bad in ('{"kind":"other"}', '{"kind":null,"widgets":[]}', '{"kind":"tool","columns":[]}'):
+        with pytest.raises(RecordError):
+            record_parts(bad)
+    for bad in ('{"kind":"tool","channels":{}}', '{"kind":"tool","columns":{"a":1}}'):
+        with pytest.raises(RecordError):
+            record_parts(bad)
+
+
+@pytest.mark.parametrize("name", sorted(TOOL_TEXTS))
+async def test_the_pages_of_every_tool_record_give_it_back_exactly(name: str, monkeypatch) -> None:
+    text = TOOL_TEXTS[name]
+    assert record_errors(json.loads(text)) == []
+    use(monkeypatch, Settings(drafts_dir=Path("unused")))
+    capture_id = get_capture_store(None).put(text)["id"]
+    parts = record_parts(text)
+    first = json.loads(first_reply({"id": capture_id}, parts))
+    record, chunked = await reassemble_tool(pager(capture_id), first)
+    assert record == json.loads(text)
+    for item in chunked:  # a chunked item joins back to its own text, byte for byte
+        assert item in text or item == parts.header
+
+
+@pytest.mark.parametrize("name", sorted(TOOL_TEXTS))
+def test_the_items_of_a_tool_record_are_its_own_text(name: str) -> None:
+    text = TOOL_TEXTS[name]
+    parts = record_parts(text)
+    assert f'"channels":[{",".join(parts.channels)}]' in text
+    assert f'"curves":[{",".join(parts.curves)}]' in text
+    columns = ",".join(f"{json.dumps(key, ensure_ascii=False)}:{value}" for key, value in parts.columns.items())
+    assert f'"columns":{{{columns}}}' in text
+
+
+def test_the_first_reply_of_a_tool_record_says_which_input_was_disconnected() -> None:
+    record = json.loads(TOOL_TEXTS["waveform"])
+    first = json.loads(first_reply({"id": "c"}, record_parts(TOOL_TEXTS["waveform"])))
+    assert first["channels"] == record["channels"]
+    assert [c["name"] for c in first["channels"] if c["connected"] is False] == ["SR01:BPM:ORBIT:Y"]
+    assert first["header"]["mode"] == "live" and first["header"]["statistics"] == record["statistics"]
+    assert (first["header"]["channelCount"], first["header"]["curveCount"]) == (3, 4)
+    assert not {"channels", "curves", "columns"} & set(first["header"])
+
+
+def test_the_numbers_of_a_column_are_written_as_in_the_record() -> None:
+    reply = page_reply("c", record_parts(RECORDS["tool"]), "column", column='x "µ"')
+    assert reply.endswith('"part":"column","offset":0,"total":4,"items":[5e-7,null,-0.25,12]}')
+
+
+async def test_a_column_longer_than_one_reply_joins_back_exactly(monkeypatch) -> None:
+    text = RECORDS["tool-many"]
+    use(monkeypatch, Settings(drafts_dir=Path("unused")))
+    page = pager(get_capture_store(None).put(text)["id"])
+    first = await page({"part": "column", "column": "x.y"})
+    assert first["total"] == 4000 and first["next"] == {
+        "part": "column",
+        "offset": len(first["items"]),
+        "column": "x.y",
+    }
+    assert await _items(page, "column", [], column="x.y") == json.loads(text)["columns"]["x.y"]
+
+
+def test_settings_too_large_for_one_reply_come_in_chunks_of_the_header() -> None:
+    parts = record_parts(RECORDS["tool-big-header"])
+    first = json.loads(first_reply({"id": "c"}, parts))
+    assert first["header"] is None and first["headerChunks"] >= 2
+    pieces = [json.loads(page_reply("c", parts, "header", chunk=n))["text"] for n in range(first["headerChunks"])]
+    header = json.loads("".join(pieces))
+    assert header["tool"] == json.loads(RECORDS["tool-big-header"])["tool"]
+
+
+@pytest.mark.parametrize(
+    ("record", "args", "said"),
+    [
+        ("tool", {"part": "widgets"}, "a tool's view.*header, channels, curves, column$"),
+        ("tool", {"part": "writes"}, "a tool's view.*header, channels, curves, column$"),
+        ("small", {"part": "curves"}, "a screen.*header, channels, widgets, writes$"),
+        ("small", {"part": "column", "column": "i"}, "a screen.*header, channels, widgets, writes$"),
+        ("tool", {"part": "channels", "channels": ["SR:BPM:X"]}, "narrows part widgets only"),
+        ("tool", {"part": "column"}, "needs column"),
+        ("tool", {"part": "curves", "column": "i"}, "part column only"),
+        ("tool", {"part": "column", "column": "none"}, "no such column"),
+        ("tool", {"part": "column", "column": "L" * 511}, "longer than 512 bytes"),
+    ],
+)
+def test_a_part_or_column_the_record_does_not_have_is_refused(record: str, args: dict[str, Any], said: str) -> None:
+    with pytest.raises(ToolError, match=said):
+        page_reply("c", record_parts(RECORDS[record]), **args)
+
+
+def test_the_longest_column_argument_fits_next_inside_a_chunk() -> None:
+    column = "L" * 510
+    number = "0." + "1" * 20000
+    parts = record_parts(f'{{"kind":"tool","columns":{{"{column}":[{number},1]}}}}')
+    args: dict[str, Any] = {"part": "column", "column": column}
+    pieces = []
+    while args.get("offset", 0) == 0:
+        reply = page_reply("0" * 32, parts, **args)
+        assert len(reply.encode("utf-8")) <= INLINE_RECORD_BYTES
+        pieces.append(json.loads(reply)["text"])
+        args = json.loads(reply)["next"]
+        assert args["column"] == column
+    assert len(pieces) == 2 and args == {"part": "column", "offset": 1, "column": column}
+    assert "".join(pieces) == number
+
+
+async def test_the_tool_says_what_a_tool_record_holds() -> None:
+    async with Client(mcp) as client:
+        (tool,) = [t for t in await client.list_tools() if t.name == "get_screen_record"]
+    for part in PARTS:
+        assert f"``{part}``" in tool.description
+    for reason in (*workspace_module.READ_REASONS, "workspace_off", "unknown_capture"):
+        assert f"``{reason}``" in tool.description
+    assert "``recorded`` means the tab was opened to show recorded data" in tool.description
+    assert "image_path" in tool.description and "column" in tool.inputSchema["properties"]
+
+
 # --- the window form ---------------------------------------------------------------------
 
 
@@ -311,6 +463,29 @@ async def test_a_window_read_of_an_oversized_record_pages_and_chunks_back_exactl
     assert chunked[0] == text[text.index('{"key":"#w1"') : text.index(',{"key":"#w2"')]
 
 
+async def test_a_window_read_keeps_the_picture_and_answers_its_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hub, stream = _ready()
+    settings = Settings(drafts_dir=Path("unused"), workspace=True, captures_dir=tmp_path / "captures")
+    use(monkeypatch, settings, hub)
+    text = TOOL_TEXTS["waveform"].encode("utf-8")
+    first = await _read_window(hub, stream, {"record": text, "image": PNG})
+    capture = first["capture"]
+    assert set(capture) == {"id", "record_path", "image_path"}
+    assert Path(capture["image_path"]).read_bytes() == PNG and Path(capture["record_path"]).read_bytes() == text
+    assert first["header"]["kind"] == "tool"
+    alone = await _read_window(hub, stream, {"record": text})
+    assert set(alone["capture"]) == {"id", "record_path"}
+
+
+async def test_a_picture_without_a_captures_directory_has_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub, stream = _ready()
+    use(monkeypatch, Settings(drafts_dir=Path("unused"), workspace=True), hub)
+    reply = await _read_window(hub, stream, {"record": RECORDS["small"].encode("utf-8"), "image": PNG})
+    assert reply["available"] is True and set(reply["capture"]) == {"id"}
+
+
 async def test_a_window_read_leaves_get_workspace_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     hub, stream = _ready()
     use(monkeypatch, Settings(drafts_dir=Path("unused"), workspace=True), hub)
@@ -322,7 +497,7 @@ async def test_a_window_read_leaves_get_workspace_unchanged(monkeypatch: pytest.
     assert [e for e in stream.drain() if e["event"] != "read_record"] == []
 
 
-@pytest.mark.parametrize("rejection", ["not_a_screen", "screen_failed"])
+@pytest.mark.parametrize("rejection", ["not_a_screen", "screen_failed", "capture_failed"])
 async def test_a_window_rejection_is_that_reason(rejection: str, monkeypatch: pytest.MonkeyPatch) -> None:
     hub, stream = _ready()
     use(monkeypatch, Settings(drafts_dir=Path("unused"), workspace=True), hub)
@@ -393,6 +568,7 @@ async def test_a_screenshot_capture_is_paged_too(monkeypatch: pytest.MonkeyPatch
     [
         {"part": "widgets"},
         {"offset": 1},
+        {"column": "i"},
         {"ref": "area/view", "capture": "0" * 32, "part": "widgets"},
         {"capture": "0" * 32},
         {"macros": {"A": "1"}},

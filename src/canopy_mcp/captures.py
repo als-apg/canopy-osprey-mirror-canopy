@@ -1,16 +1,17 @@
-"""The capture store: the screen records the agent tools have read, each under an id.
+"""The capture store: the records of screens and tools the agent tools have read, each under an id.
 
 Every screenshot that came with a record, and every new record read, is a
 capture. The store keeps the record text exactly as the page returned it; it is
 never parsed and re-encoded.
 
 With ``captures_dir`` configured (``CANOPY_CAPTURES_DIR``) a capture is the
-directory ``<captures_dir>/<id>/`` holding ``record.json`` and, for a
-screenshot, ``screen.png``. The newest :data:`MAX_FILE_CAPTURES` and at most
+directory ``<captures_dir>/<id>/`` holding ``record.json`` and, when a picture
+came with the record (a screenshot's, or the operator's window's), ``screen.png``. The newest :data:`MAX_FILE_CAPTURES` and at most
 :data:`MAX_FILE_BYTES` are kept, counted over the whole directory, so captures
 written by earlier runs are pruned as well. The returned paths are absolute, so
 other tools (the logbook's) can read the files. Without a directory the record
-texts are held in this process's memory, the newest :data:`MAX_MEMORY_CAPTURES`.
+texts are held in this process's memory, the newest :data:`MAX_MEMORY_CAPTURES`,
+and no picture is kept.
 
 Capture ids are random and match :data:`CAPTURE_ID_RE`. Any other id is
 unknown (:class:`UnknownCapture`, code ``unknown_capture``) before any path is
@@ -39,7 +40,7 @@ MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_MEMORY_CAPTURES = 20
 #: The file holding a capture's record text.
 RECORD_NAME = "record.json"
-#: The file holding a screenshot capture's image.
+#: The file holding a capture's picture.
 IMAGE_NAME = "screen.png"
 
 _ID_ATTEMPTS = 8
