@@ -1,6 +1,11 @@
-"""The react-trace routes: exactly ``/trace/``, its assets, favicon and site config, nothing else."""
+"""The react-trace routes: exactly ``/trace/``, its assets, favicon and site config, nothing else.
+
+Also what ``config.json`` takes from the build's ``tool-records.json``.
+"""
 
 import re
+import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -240,6 +245,145 @@ def test_viewer_routes_unaffected(client: TestClient) -> None:
     assert r.status_code == 200
     assert _bases(r.text) == ["/"]
     assert "content-security-policy" not in r.headers
+
+
+# --- tool-records.json: which tools can be logged, and the settings versions each opens ---
+
+V1 = {"settingsVersions": [1]}
+
+
+def _records_dist(root: Path, content: str | bytes | None, *, without: str = "") -> Path:
+    """A build with every tool's page except ``without``, and ``content`` as its ``tool-records.json``."""
+    dist = _make_dist(root)
+    for page, _ in TOOL_PAGES.values():
+        if page != "index.html" and page != without:
+            (dist / page).write_text((dist / "index.html").read_text())
+    if content is not None:
+        (dist / "tool-records.json").write_bytes(content.encode() if isinstance(content, str) else content)
+    return dist
+
+
+def _split_records(config: dict) -> tuple[dict, dict]:
+    """``config`` without any tool's ``records``, and those ``records`` by tool."""
+    records = {tool: config[tool].pop("records") for tool in TOOL_IDS if "records" in config.get(tool, {})}
+    return config, records
+
+
+@pytest.fixture
+def plain_config(tmp_path: Path) -> dict:
+    """The configuration of the same build without the file."""
+    with _client(tmp_path, _records_dist(tmp_path / "plain", None), QUERY) as c:
+        return c.get("/config.json").json()
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        {tool: {"settingsVersions": [1, number + 2]} for number, tool in enumerate(TOOL_IDS)},
+        {"waveform": V1},
+        {},
+    ],
+    ids=["all", "one", "none"],
+)
+def test_config_carries_the_records_entry_of_each_listed_tool(
+    tmp_path: Path, plain_config: dict, records: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    dist = _records_dist(tmp_path / "trace", json.dumps(records))
+    with caplog.at_level(logging.WARNING, logger="canopy_mcp.static"), _client(tmp_path, dist, QUERY) as c:
+        rest, found = _split_records(c.get("/config.json").json())
+    assert found == records
+    assert rest == plain_config
+    assert not caplog.records
+
+
+def test_config_without_a_records_file_has_no_records(
+    tmp_path: Path, plain_config: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert set(TOOL_IDS) <= set(plain_config)
+    assert _split_records(plain_config)[1] == {}
+    with caplog.at_level(logging.WARNING, logger="canopy_mcp.static"):
+        with _client(tmp_path, _records_dist(tmp_path / "trace", None)) as c:
+            c.get("/config.json")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "{",
+        b"\xff\xfe",
+        pytest.param("[" * 100_000, id="nested too deep"),
+        "null",
+        "[]",
+        '["waveform"]',
+        '{"waveform": [1]}',
+        '{"waveform": {}}',
+        '{"waveform": {"settingsVersions": 1}}',
+        '{"waveform": {"settingsVersions": []}}',
+        '{"waveform": {"settingsVersions": ["1"]}}',
+        '{"waveform": {"settingsVersions": [true]}}',
+        '{"waveform": {"settingsVersions": [1.5]}}',
+        '{"waveform": {"settingsVersions": [0]}}',
+        # One broken entry: the file is of another form, so its good entry does not count either.
+        '{"waveform": {"settingsVersions": [1]}, "trace": null}',
+    ],
+)
+def test_a_broken_records_file_is_left_out_and_logged_once(
+    tmp_path: Path, plain_config: dict, content: str | bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    dist = _records_dist(tmp_path / "trace", content)
+    with caplog.at_level(logging.WARNING, logger="canopy_mcp.static"), _client(tmp_path, dist, QUERY) as c:
+        for _ in range(3):
+            r = c.get("/config.json")
+            assert r.status_code == 200
+            assert r.json() == plain_config
+    assert [str(dist / "tool-records.json") in record.getMessage() for record in caplog.records] == [True]
+
+
+def test_an_unreadable_records_file_is_left_out_and_logged_once(
+    tmp_path: Path, plain_config: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    dist = _records_dist(tmp_path / "trace", None)
+    (dist / "tool-records.json").mkdir()
+    with caplog.at_level(logging.WARNING, logger="canopy_mcp.static"), _client(tmp_path, dist, QUERY) as c:
+        assert [c.get("/config.json").json() for _ in range(3)] == [plain_config] * 3
+    assert len(caplog.records) == 1
+
+
+def test_a_records_file_replaced_while_running_counts_at_once(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The file is read on each request, as the pages are looked up; one broken again is logged again."""
+    dist = _records_dist(tmp_path / "trace", "{")
+    file = dist / "tool-records.json"
+    with caplog.at_level(logging.WARNING, logger="canopy_mcp.static"), _client(tmp_path, dist) as c:
+        assert "records" not in c.get("/config.json").json()["waveform"]
+        file.write_text(json.dumps({"waveform": V1}))
+        assert c.get("/config.json").json()["waveform"]["records"] == V1
+        file.write_text("{")
+        assert "records" not in c.get("/config.json").json()["waveform"]
+    assert len(caplog.records) == 2
+
+
+def test_a_records_entry_without_its_page_adds_nothing(tmp_path: Path, plain_config: dict) -> None:
+    """The page is not installed, or the tool is one this server does not know."""
+    listed = json.dumps({"trace": V1, "waveform": V1, "another": V1})
+    dist = _records_dist(tmp_path / "trace", listed, without="waveform.html")
+    with _client(tmp_path, dist, QUERY) as c:
+        rest, found = _split_records(c.get("/config.json").json())
+    assert found == {"trace": V1}
+    del plain_config["waveform"]
+    assert rest == plain_config
+
+
+def test_only_the_settings_versions_of_an_entry_are_passed_on(tmp_path: Path) -> None:
+    listed = '{"waveform": {"settingsVersions": [1], "later": NaN}}'
+    with _client(tmp_path, _records_dist(tmp_path / "trace", listed)) as c:
+        assert c.get("/config.json").json()["waveform"]["records"] == V1
+
+
+def test_the_records_file_is_not_served(tmp_path: Path) -> None:
+    with _client(tmp_path, _records_dist(tmp_path / "trace", "{}")) as c:
+        assert c.get("/trace/tool-records.json").status_code == 404
 
 
 def _host_client(tmp_path: Path, stylesheets: str) -> TestClient:
