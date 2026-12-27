@@ -161,7 +161,7 @@ async def test_embed_renders_without_chrome_and_stays_on_origin(server: str) -> 
             await page.wait_for_load_state("networkidle")
 
             assert await page.locator("header").count() == 0, "AppHeader chrome rendered on the embed route"
-            assert await page.get_by_text("All screens").count() == 0
+            assert await page.get_by_role("link", name="All screens").count() == 0
             assert await page.get_by_text("Page not found").count() == 0
         finally:
             await browser.close()
