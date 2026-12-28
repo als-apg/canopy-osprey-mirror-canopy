@@ -16,6 +16,7 @@ import re
 import json
 import inspect
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -191,10 +192,17 @@ def test_skill_content_gives_each_tool_one_example_that_its_vector_accepts(tool:
     assert _viewer_verdict(tool, examples[0]) in ("accepted", "range?")
 
 
-@pytest.mark.parametrize(("tool", "key", "cap"), [("trace", "pv", 12), ("correlation", "y", 8), ("waveform", "pv", 8)])
-def test_skill_content_states_each_tools_pv_cap(tool: str, key: str, cap: int) -> None:
+@pytest.mark.parametrize(
+    ("tool", "counted", "cap"),
+    [
+        ("trace", "channels, counting the curves of all plots and the inputs\nof all formulas", 12),
+        ("correlation", "`y` values", 8),
+        ("waveform", "`pv` values", 8),
+    ],
+)
+def test_skill_content_states_each_tools_pv_cap(tool: str, counted: str, cap: int) -> None:
     section = _section(_section(OPERATOR, "Tool queries"), tool, "###")
-    assert f"At most {cap} distinct `{key}` values" in section
+    assert f"At most {cap} distinct {counted}" in section
     assert f"maxPvs {cap}" in "\n".join(QUERIES[tool]["about"])
 
 
@@ -212,11 +220,52 @@ def test_skill_content_states_the_trace_range_rule() -> None:
     assert "needs a `pv` or a `range`" in section
     for unit in ("m", "h", "d", "w", "M"):
         assert f"`{unit}`" in section
-    assert "`YYYY-MM-DDTHH:MM`" in section and "no\nzone" in section
+    assert "UTC with a `Z`, `YYYY-MM-DDTHH:MM:SSZ`" in section
+    assert "without a\nzone, `YYYY-MM-DDTHH:MM`" in section
     # react-trace refuses an equal pair (``fromMs >= toMs``), so "not after" was wrong.
     assert "`from` must be before `to`" in section
     assert "No `range` means `-1h`" in section
     assert '`"v":1`' in section
+
+
+def _trace_blocks() -> list[str]:
+    """The trace section's literal blocks: the ``plots`` value, and the query with a live curve added."""
+    section = _section(_section(OPERATOR, "Tool queries"), "trace", "###")
+    return re.findall(r"\n\n```\n(.*?)\n```\n", section, flags=re.DOTALL)
+
+
+def test_skill_content_shows_a_plots_value_with_a_plot_and_a_formula() -> None:
+    section = _section(_section(OPERATOR, "Tool queries"), "trace", "###")
+    assert "...&plots=<JSON>" in section
+    plots = json.loads(_trace_blocks()[0])
+    assert set(plots) == {"v", "plots", "formulas"} and plots["v"] == 1
+    (plot,), (formula,) = plots["plots"], plots["formulas"]
+    # A formula draws only from curves of the plot it names, counted from 0.
+    assert formula["plot"] == 1 and set(formula["inputs"].values()) <= set(plot["pvs"])
+    entry = next(block for block in section.split("\n- ") if block.startswith("Each entry of `plots`"))
+    for key in ("pvs", "range", "from", "to", "plot"):
+        assert f"`{key}`" in entry
+
+
+def test_skill_content_names_the_keys_only_a_trace_tab_with_a_record_has() -> None:
+    section = _section(_section(OPERATOR, "Tool queries"), "trace", "###")
+    grammar, extra = section.split("On a tab with a `record`, and only there", 1)
+    keys = {"view", "active", "win", "dhide", "keep"}
+    assert set(re.findall(r"^- `(\w+)=", extra, flags=re.MULTILINE)) == keys
+    for key in keys:
+        assert f"{key}=" not in grammar
+    assert "A new range goes without `win`" in _flat(extra)
+    assert "any of `plot`, `plots` and `pv`" in _flat(extra)
+
+
+def test_skill_content_adds_a_live_curve_to_the_second_plot_as_the_vector_does() -> None:
+    query = _trace_blocks()[1]
+    pairs = [pair.split("=", 1) for pair in query.split("&")]
+    (plot,) = json.loads(dict(pairs)["plots"])["plots"]
+    assert plot["pvs"] == ["B"]
+    # Encoded as the tool's page writes it, the example is one of the shared query cases.
+    encoded = "&".join(f"{key}={quote(value, safe=':,[]{}')}" for key, value in pairs)
+    assert _accepted("trace", encoded)
 
 
 # --- reading a tab, and a tab opened from a record ----------------------------------------
