@@ -218,12 +218,12 @@ def test_skill_content_gives_each_tools_grammar(tool: str) -> None:
 def test_skill_content_states_the_trace_range_rule() -> None:
     section = _section(_section(OPERATOR, "Tool queries"), "trace", "###")
     assert "needs a `pv` or a `range`" in section
-    for unit in ("m", "h", "d", "w", "M"):
+    for unit in ("s", "m", "h", "d", "w", "M"):
         assert f"`{unit}`" in section
     # react-trace writes ``showCrosshair`` only when it is off.
     assert "the tooltip and the crosshair on" in section
     assert "UTC with a `Z`, `YYYY-MM-DDTHH:MM:SSZ`" in section
-    assert "without a\nzone, `YYYY-MM-DDTHH:MM`" in section
+    assert "local wall time\nwithout a zone, `YYYY-MM-DDTHH:MM`" in section
     # react-trace refuses an equal pair (``fromMs >= toMs``), so "not after" was wrong.
     assert "`from` must be before `to`" in section
     assert "No `range` means `-1h`" in section

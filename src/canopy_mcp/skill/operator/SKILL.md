@@ -298,11 +298,11 @@ pv=<NAME>...&range=custom&from=<time>[&to=<time>]
 ...&plots=<JSON>     optional: the plots after the first, and every formula curve
 ```
 
-No `range` means `-1h`. A relative span is `-<n>` followed by `m` (minutes),
-`h`, `d`, `w` or `M` (months); `<n>` may be decimal, e.g. `-1.5h`. `from` and
-`to` are UTC with a `Z`, `YYYY-MM-DDTHH:MM:SSZ`, or local wall time without a
-zone, `YYYY-MM-DDTHH:MM`; the seconds are optional in both, and no other zone
-is read. No `to` means until now, and `from` must be before `to`.
+No `range` means `-1h`. A relative span is `-<n>` followed by `s`, `m`
+(minutes), `h`, `d`, `w` or `M` (months); `<n>` may be decimal, e.g. `-1.5h`.
+`from` and `to` are UTC with a `Z`, `YYYY-MM-DDTHH:MM:SSZ`, or local wall time
+without a zone, `YYYY-MM-DDTHH:MM`; the seconds are optional in both, and no
+other zone is read. No `to` means until now, and `from` must be before `to`.
 
 `pv`, `range`, `from`, `to` and `plot` are the first plot. `plot` is JSON with
 `"v":1`; any other version is ignored and the PVs and range still open. Leave

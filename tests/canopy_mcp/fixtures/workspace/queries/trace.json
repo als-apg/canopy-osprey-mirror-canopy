@@ -9,7 +9,7 @@
     "invalid_args: the viewer rejects the command (the tool's query grammar, its PV cap, or Trace's range).",
     "accepted: the command is applied; the tool's page falls back to its default for any key it cannot read.",
     "The viewer's rules: the query is decodable (every '&'-separated key and value survives decodeURIComponent); the distinct values of the tool's PV key (trace pv, correlation y, waveform pv; read as URLSearchParams does, '+' a space), blank ones not counted, number at most maxPvs.",
-    "Trace: maxPvs 12, counting the distinct pv values, the pvs of every plot in 'plots' and the inputs of every formula in it; at least one key is pv or range; a range, when present, is one react-trace reads: -<n><m|h|d|w|M> or custom with a from (YYYY-MM-DDTHH:MM[:SS[.mmm]], local without a zone or UTC with a Z), an optional to of the same form, from before to. The range of every plot in 'plots' is held to the same rule. A 'plots' value react-trace cannot read counts as absent."
+    "Trace: maxPvs 12, counting the distinct pv values, the pvs of every plot in 'plots' and the inputs of every formula in it; at least one key is pv or range; a range, when present, is one react-trace reads: -<n><s|m|h|d|w|M> or custom with a from (YYYY-MM-DDTHH:MM[:SS[.mmm]], local without a zone or UTC with a Z), an optional to of the same form, from before to. The range of every plot in 'plots' is held to the same rule. A 'plots' value react-trace cannot read counts as absent."
   ],
   "tool": "trace",
   "source": "react-trace d52a7b9 src/embed/query.test.ts; c252802 src/embed/query.plots.test.ts and the case 'custom with a zone other than Z' of query.test.ts",
@@ -288,6 +288,18 @@
       "name": "a utc range on plot 2",
       "test": "viewer > the range of every plot is readable",
       "query": "pv=A&range=-1h&plots={%22v%22:1,%22plots%22:[{%22range%22:%22custom%22,%22from%22:%222026-09-30T17:00:00Z%22,%22to%22:%222026-09-30T18:00:00Z%22,%22pvs%22:[%22B%22]}]}",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a range in seconds",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-40s",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a range in seconds on plot 2",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-1h&plots={%22v%22:1,%22plots%22:[{%22range%22:%22-37.5s%22,%22pvs%22:[%22B%22]}]}",
       "verdict": "accepted"
     },
     {
