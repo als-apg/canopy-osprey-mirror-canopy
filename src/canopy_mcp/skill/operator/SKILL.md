@@ -307,7 +307,7 @@ is read. No `to` means until now, and `from` must be before `to`.
 `pv`, `range`, `from`, `to` and `plot` are the first plot. `plot` is JSON with
 `"v":1`; any other version is ignored and the PVs and range still open. Leave
 it out unless the user asks for axes or looks: Trace opens with drag-to-zoom,
-the tooltip on and the crosshair off.
+the tooltip and the crosshair on.
 
 `plots` is JSON with `"v":1` too, URL-encoded like every value. This one adds a
 second plot with the curve `B`, and a formula curve on it:

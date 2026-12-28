@@ -220,6 +220,8 @@ def test_skill_content_states_the_trace_range_rule() -> None:
     assert "needs a `pv` or a `range`" in section
     for unit in ("m", "h", "d", "w", "M"):
         assert f"`{unit}`" in section
+    # react-trace writes ``showCrosshair`` only when it is off.
+    assert "the tooltip and the crosshair on" in section
     assert "UTC with a `Z`, `YYYY-MM-DDTHH:MM:SSZ`" in section
     assert "without a\nzone, `YYYY-MM-DDTHH:MM`" in section
     # react-trace refuses an equal pair (``fromMs >= toMs``), so "not after" was wrong.
