@@ -3,10 +3,11 @@
     "Route vectors for POST <ws>/active/<windowId>/record?id=<read id>[&reject=<reason>] (capability record): a window's answer to a read_record event.",
     "Authored in canopy (tests/canopy_mcp/fixtures/workspace/); every other holder keeps a byte-identical copy of the whole directory.",
     "ASCII-only, no trailing whitespace, exactly one final newline.",
-    "Reading the window is no workspace command: the agent's read sends the active window's current stream the event read_record {id}; ids are r-<epoch>-<n>.",
+    "Reading the window is no workspace command: the agent's read sends the active window's current stream the event read_record {id, image: true}; ids are r-<epoch>-<n>, and image says that a picture is wanted.",
     "Steps beyond the scenarios' grammar: agent read_record starts a read and does not wait; agent read_result waits for the oldest read still open and expects {record: <text>} or {reason}; window answer {id, record | reject} answers on this route.",
     "rawBody is the request body as text, sent as UTF-8 bytes with Content-Type application/json and never JSON-encoded again; padTo: that body followed by spaces up to that many bytes. A request without rawBody sends no body.",
-    "The body is the record's full text, at most 1048576 bytes (413 too_large), handed to the waiting read byte for byte; the hub never parses it. reject is not_a_screen or screen_failed and carries no body.",
+    "The body is the record's full text, at most 1048576 bytes (413 too_large), handed to the waiting read byte for byte; the hub never parses it. reject is not_a_screen, screen_failed or capture_failed and carries no body.",
+    "A window may answer with its picture too: Content-Type multipart/form-data with exactly the parts record (the text above) and image (a PNG of at most 2621440 bytes). A part over its limit is 413 too_large; other parts or a picture that is not a PNG are 422 invalid_answer; the read stays open after either, so the window can send the record alone. These vectors hold bodies as text, so each holder tests this form on its own.",
     "409 not_asked: the window has no open read under that id (a second answer, another window, an unknown id, a read already ended). 422 invalid_answer: an empty body, a body beside a rejection, an unknown rejection.",
     "A read ends no_answer 10000 ms after it started, or at once when its stream ends: another window claims, the stream is replaced, goodbye, the client goes away, the hub closes.",
     "An answer changes nothing the workspace shows: no batch, no result, no seq."
@@ -60,7 +61,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -141,7 +143,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -221,7 +224,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -301,7 +305,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -385,7 +390,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -469,7 +475,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -549,7 +556,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -633,7 +641,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -723,7 +732,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -815,7 +825,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -898,7 +909,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -982,7 +994,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -1066,7 +1079,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]
@@ -1153,7 +1167,8 @@
               {
                 "event": "read_record",
                 "data": {
-                  "id": "r-e1-1"
+                  "id": "r-e1-1",
+                  "image": true
                 }
               }
             ]

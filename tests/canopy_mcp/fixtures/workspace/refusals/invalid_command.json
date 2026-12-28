@@ -12,7 +12,7 @@
     "Hub rules the steps pin: ids b-e1-<n> and c-e1-<n> count from 1 and only an accepted batch mints them; a refused batch has id null and results []; a pending batch reports results []; a window holds at most one delivered, unresolved batch and the next is delivered when it resolves; a delivered batch's deadline is delivery + 10 s, after which its unresolved commands are lost; an undelivered batch is delivered only before enqueue + 10 s and is expired from then on; window_gone 3 s after the stream ends without a new one, or at once when another window claims; a window's new stream replaces its old one, without window_gone and without delivering a delivered batch again; the hub checks base.window, never base.seq.",
     "Each case runs on a fresh hub; its steps start with the setup they need (most: window A claims, shown, and connects).",
     "A refused batch returns the current document beside batch {id: null, status: refused, reason, results: []}.",
-    "The hub owns every syntactic bound, one case or more per bound (bound names it): command-count (1..20), command-shape ({cmd, args?} only, args an object), verb-enum, as-enum, step-enum, tool-enum, arg-type, arg-required, arg-unknown, arg-exclusive (zoom: one of step and percent; open_set: layout exactly with as layout), source-shape ({new: {ref, macros?} | {tool, query?}} | {tab: key} | {tile: id}), target-shape ({tile, zone: centre} | {tile, zone: tab, index >= 0} | {tile, edge: left|right|top|bottom} | {border: {tile, side}} | {outer: side}), members-shape (1..50 members, each {ref, macros?} or {tool, query?}), layout-shape (C-LAYOUT collection form over the member indexes, every member placed once, no depth cap, at most 32 KiB), macro-count (<= 16), macro-length (values <= 64), macro-charset (values printable ASCII 0x21-0x7E, names non-empty), query-bytes (<= 4096 UTF-8 bytes), zoom-percent (integer 10..400), base-shape ({window: string, seq: integer}), base-required (a batch with close_tile, or a drop from a tile, onto a tile or onto a border, carries base), batch-id-type. A case whose expect is pending is the accepted side of its bound."
+    "The hub owns every syntactic bound, one case or more per bound (bound names it): command-count (1..20), command-shape ({cmd, args?} only, args an object), verb-enum, as-enum, step-enum, tool-enum, show-enum (live | recorded), arg-type, arg-required, arg-unknown, arg-exclusive (zoom: one of step and percent; open_set: layout exactly with as layout; open_tool: query, or record with show), record-form (<n>-<entry id>: n from 1 without leading zeros, an entry id, no control or format character, at most 256 characters), source-shape ({new: {ref, macros?} | {tool, query?}} | {tab: key} | {tile: id}), target-shape ({tile, zone: centre} | {tile, zone: tab, index >= 0} | {tile, edge: left|right|top|bottom} | {border: {tile, side}} | {outer: side}), members-shape (1..50 members, each {ref, macros?} or {tool, query?}), layout-shape (C-LAYOUT collection form over the member indexes, every member placed once, no depth cap, at most 32 KiB), macro-count (<= 16), macro-length (values <= 64), macro-charset (values printable ASCII 0x21-0x7E, names non-empty), query-bytes (<= 4096 UTF-8 bytes), zoom-percent (integer 10..400), base-shape ({window: string, seq: integer}), base-required (a batch with close_tile, or a drop from a tile, onto a tile or onto a border, carries base), batch-id-type. A case whose expect is pending is the accepted side of its bound."
   ],
   "reason": "invalid_command",
   "cases": [
@@ -1193,6 +1193,128 @@
       ]
     },
     {
+      "name": "a show outside live/recorded",
+      "bound": "show-enum",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-20261224-orbit",
+                "show": "both"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a show that is not a string",
+      "bound": "show-enum",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-20261224-orbit",
+                "show": true
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "a key that is not a string",
       "bound": "arg-type",
       "steps": [
@@ -1916,6 +2038,126 @@
       ]
     },
     {
+      "name": "open_tool with a record but no show",
+      "bound": "arg-required",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-20261224-orbit"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open_tool with show but no record",
+      "bound": "arg-required",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "zoom with both step and percent",
       "bound": "arg-exclusive",
       "steps": [
@@ -2103,6 +2345,615 @@
               "id": null,
               "status": "refused",
               "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open_tool with a record and a query",
+      "bound": "arg-exclusive",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-20261224-orbit",
+                "show": "live",
+                "query": "pv=A"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open_tool with show and a query",
+      "bound": "arg-exclusive",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "show": "live",
+                "query": "pv=A"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record that is not a string",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": 1,
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record without its number",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "orbit",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record numbered 0",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "0-20261224-orbit",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record without an entry id",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record with a control character",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-20261224\n",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record of 257 characters",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record of 256 characters is accepted",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "show": "live"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": "b-e1-1",
+              "status": "pending",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an entry id with hyphens, a space and a slash is accepted",
+      "bound": "record-form",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_tool",
+              "args": {
+                "tool": "waveform",
+                "record": "12-log/2026 12-24",
+                "show": "recorded"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": "b-e1-1",
+              "status": "pending",
               "results": []
             }
           }
@@ -4142,6 +4993,72 @@
                   }
                 ],
                 "as": "side"
+              }
+            }
+          ],
+          "wait_s": 0,
+          "expect": {
+            "batch": {
+              "id": null,
+              "status": "refused",
+              "reason": "invalid_command",
+              "results": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a member with a record",
+      "bound": "members-shape",
+      "steps": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        },
+        {
+          "actor": "agent",
+          "do": "set_workspace",
+          "commands": [
+            {
+              "cmd": "open_set",
+              "args": {
+                "members": [
+                  {
+                    "tool": "waveform",
+                    "record": "1-20261224-orbit",
+                    "show": "live"
+                  }
+                ],
+                "as": "tabs"
               }
             }
           ],

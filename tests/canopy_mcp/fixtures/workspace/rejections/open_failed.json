@@ -1,0 +1,54 @@
+{
+  "about": [
+    "Command rejection vectors for open_failed: the viewer, after it asked for the record of an open_tool.",
+    "Authored in canopy (tests/canopy_mcp/fixtures/workspace/); every other holder keeps a byte-identical copy of the whole directory.",
+    "ASCII-only, no trailing whitespace, exactly one final newline.",
+    "Each case runs in context.json's context (with the case's context keys replaced whole). batch {base?, commands [{id, cmd, args}]} is what the window receives; results is what it posts back, one entry per command in order.",
+    "The first rejection stops the batch: every later command is skipped {after: the rejected command's id}.",
+    "Every batch here passes the hub's shape check; the hub stores the results as posted.",
+    "open_failed: the tool says why in one sentence, the result carries it as message. context.json's records gives the answer to each source id."
+  ],
+  "reason": "open_failed",
+  "cases": [
+    {
+      "name": "open_failed: a record that does not open",
+      "batch": {
+        "base": {
+          "window": "w-A",
+          "seq": 41
+        },
+        "commands": [
+          {
+            "id": "c-e1-1",
+            "cmd": "open_tool",
+            "args": {
+              "tool": "waveform",
+              "record": "5-unreadable",
+              "show": "recorded"
+            }
+          },
+          {
+            "id": "c-e1-2",
+            "cmd": "focus",
+            "args": {
+              "key": "library/linac/LinacView?SR=1"
+            }
+          }
+        ]
+      },
+      "results": [
+        {
+          "id": "c-e1-1",
+          "status": "rejected",
+          "reason": "open_failed",
+          "message": "The settings of this record cannot be read."
+        },
+        {
+          "id": "c-e1-2",
+          "status": "skipped",
+          "after": "c-e1-1"
+        }
+      ]
+    }
+  ]
+}

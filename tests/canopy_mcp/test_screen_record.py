@@ -1,14 +1,16 @@
-"""The packaged screen record schema is a valid JSON Schema and accepts a full record.
+"""The packaged screen record schema is a valid JSON Schema and accepts full screen and tool records.
 
 ``canopy_mcp/data/screen-record.schema.json`` is a byte copy of canopy-screen-runtime's
-``packages/runtime/src/record/screen-record.schema.json``. These tests fail when the copy is not a valid draft
-2020-12 schema, when it refuses the sample record below (every widget and channel shape the record has), or when it
-accepts records the schema exists to refuse. When ``CANOPY_SCHEMA_SIBLINGS`` names the runtime checkout, the copy is
-also compared byte for byte with its original; without it that test is skipped.
+``packages/runtime/src/record/screen-record.schema.json``, and ``fixtures/tool-records`` holds byte copies of the
+example tool records beside it. These tests fail when the schema is not valid draft 2020-12, when it refuses the
+sample screen record below (every widget and channel shape the record has) or an example tool record, or when it
+accepts records it exists to refuse. When ``CANOPY_SCHEMA_SIBLINGS`` names the runtime checkout, all copies are also
+compared byte for byte with their originals; without it those tests are skipped.
 """
 
 import os
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,10 @@ from canopy_mcp.screen_record import SCHEMA_PATH, validator, load_schema, record
 
 SIBLINGS_ENV = "CANOPY_SCHEMA_SIBLINGS"
 ORIGINAL = "packages/runtime/src/record/screen-record.schema.json"
+ORIGINAL_TOOL_RECORDS = "packages/runtime/src/record/fixtures"
+
+TOOL_RECORDS_DIR = Path(__file__).resolve().parent / "fixtures" / "tool-records"
+TOOL_RECORDS = ("correlation", "trace", "waveform", "waveform-from-record")
 
 RECORD = {
     "format": "canopy-screen-record",
@@ -286,12 +292,58 @@ def test_a_widget_key_names_how_each_nested_screen_is_drawn(key: str, valid: boo
     assert (record_errors(_changed(("view", "tabs"), {key: 1})) == []) is valid
 
 
-def test_packaged_schema_is_a_byte_copy_of_the_runtime_original() -> None:
+def _tool_record(name: str) -> dict:
+    return json.loads((TOOL_RECORDS_DIR / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def test_every_tool_record_fixture_is_checked() -> None:
+    assert {path.name for path in TOOL_RECORDS_DIR.iterdir()} == {f"{name}.json" for name in TOOL_RECORDS}
+
+
+@pytest.mark.parametrize("name", TOOL_RECORDS)
+def test_schema_accepts_the_example_tool_records(name: str) -> None:
+    record = _tool_record(name)
+    assert record["kind"] == "tool"
+    assert record_errors(record) == []
+
+
+@pytest.mark.parametrize("field", ["kind", "tool", "curves", "columns"])
+def test_schema_refuses_a_tool_record_without_a_field(field: str) -> None:
+    record = _tool_record("waveform")
+    del record[field]
+    assert record_errors(record)
+
+
+@pytest.mark.parametrize("field", ["screen", "widgets", "writes"])
+def test_schema_refuses_a_tool_record_with_a_screen_field(field: str) -> None:
+    assert record_errors({**_tool_record("waveform"), field: RECORD[field]})
+
+
+@pytest.mark.parametrize("field", ["tool", "curves", "columns"])
+def test_schema_refuses_a_screen_record_with_a_tool_field(field: str) -> None:
+    assert record_errors({**RECORD, field: _tool_record("waveform")[field]})
+
+
+def _sibling_originals(relative: str) -> list[Path]:
+    """``relative`` in every sibling checkout that has it; skips the test when no sibling is named."""
     raw = os.environ.get(SIBLINGS_ENV, "").strip()
     if not raw:
         pytest.skip(f"{SIBLINGS_ENV} not set; sibling checkouts unavailable")
     roots = [Path(part) for part in raw.split(os.pathsep) if part.strip()]
-    originals = [root / ORIGINAL for root in roots if (root / ORIGINAL).is_file()]
-    assert originals, f"no {ORIGINAL} under any root in {SIBLINGS_ENV}={roots}"
-    for original in originals:
+    originals = [root / relative for root in roots if (root / relative).exists()]
+    assert originals, f"no {relative} under any root in {SIBLINGS_ENV}={roots}"
+    return originals
+
+
+def test_packaged_schema_is_a_byte_copy_of_the_runtime_original() -> None:
+    for original in _sibling_originals(ORIGINAL):
         assert original.read_bytes() == SCHEMA_PATH.read_bytes(), f"the packaged schema differs from {original}"
+
+
+def test_tool_records_are_byte_copies_of_the_runtime_examples() -> None:
+    copies = {path.name: path.read_bytes() for path in TOOL_RECORDS_DIR.iterdir()}
+    for original in _sibling_originals(ORIGINAL_TOOL_RECORDS):
+        examples = {path.name: path.read_bytes() for path in original.iterdir()}
+        assert copies.keys() == examples.keys(), f"the example tool records differ from {original}"
+        for name, content in examples.items():
+            assert copies[name] == content, f"{name} differs from {original / name}"

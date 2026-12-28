@@ -6,6 +6,7 @@
     "seq: the window's state counter. state: the window's reported state (equal to state.sample.json's state).",
     "manifest: the screen refs the library lists and the viewer can show (kind ir). tools: the tools this viewer has configured.",
     "collections: what list_collections returns, by ref (<source>:<id>), with members and layout as stored.",
+    "records: what opening a tool record gives, by source id: {tool, live, recorded} with the complete query the tool reports as opened for each show (the view then still needs its record), or {tool, fails: {reason, message?}}; no_answer means that no answer comes in time.",
     "closed: the closed-tabs stack, oldest first; each group {id, by: agent | you, tabs: [keys]}. Ids the viewer mints next continue at g-2.",
     "busy: true while an operator write dialog or a multi-write run is open when the batch deadline arrives.",
     "A vector case's context is this context with each top-level key the case's own context names replaced whole."
@@ -194,6 +195,44 @@
         }
       }
     ],
+    "records": {
+      "1-20261224-orbit": {
+        "tool": "waveform",
+        "live": "pv=SR:ORBIT:X&xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+        "recorded": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide="
+      },
+      "2-gone": {
+        "tool": "waveform",
+        "fails": {
+          "reason": "not_found"
+        }
+      },
+      "3-no-records": {
+        "tool": "waveform",
+        "fails": {
+          "reason": "tool_missing"
+        }
+      },
+      "4-newer": {
+        "tool": "waveform",
+        "fails": {
+          "reason": "settings_version"
+        }
+      },
+      "5-unreadable": {
+        "tool": "waveform",
+        "fails": {
+          "reason": "open_failed",
+          "message": "The settings of this record cannot be read."
+        }
+      },
+      "6-silent": {
+        "tool": "waveform",
+        "fails": {
+          "reason": "no_answer"
+        }
+      }
+    },
     "closed": [
       {
         "id": "g-1",

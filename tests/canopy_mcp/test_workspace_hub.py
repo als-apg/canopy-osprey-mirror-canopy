@@ -30,6 +30,7 @@ from canopy_mcp.workspace import (
     VERBS,
     MAX_RESULTS,
     MAX_BATCH_IDS,
+    MAX_IMAGE_BYTES,
     Hub,
     Stream,
     StreamEnded,
@@ -75,6 +76,12 @@ def _state(token: Any) -> Any:
     if token == "$empty":
         return copy.deepcopy(EMPTY)
     return copy.deepcopy(token)
+
+
+def png(size: int = 64) -> bytes:
+    """``size`` bytes that begin as a PNG does; the hub looks no further than the header."""
+    head = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x01\x08\x06\x00\x00\x00"
+    return head + b"\r\n" * ((size - len(head)) // 2) + b"\x00" * ((size - len(head)) % 2)
 
 
 def _outcome(outcome: dict[str, Any]) -> dict[str, Any]:
@@ -732,7 +739,8 @@ async def _asked(hub: Hub, stream: Stream) -> tuple[asyncio.Task, str]:
     reading = asyncio.create_task(hub.read_record())
     await asyncio.sleep(0)
     events = [e for e in stream.drain() if e["event"] == "read_record"]
-    assert len(events) == 1 and set(events[0]["data"]) == {"id"}
+    assert len(events) == 1 and set(events[0]["data"]) == {"id", "image"}
+    assert events[0]["data"]["image"] is True
     return reading, events[0]["data"]["id"]
 
 
@@ -748,7 +756,62 @@ async def test_workspace_hub_read_hands_the_record_text_over_byte_for_byte():
     assert outcome["record"] == RECORD_TEXT and b"5e-7" in outcome["record"] and "µ".encode() in outcome["record"]
 
 
-@pytest.mark.parametrize("rejection", ["not_a_screen", "screen_failed"])
+async def test_workspace_hub_read_hands_record_and_picture_over_byte_for_byte():
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    hub.answer_record("w-A", read_id, RECORD_TEXT, image=png(MAX_IMAGE_BYTES))
+    assert await asyncio.wait_for(reading, 1) == {"record": RECORD_TEXT, "image": png(MAX_IMAGE_BYTES)}
+
+
+@pytest.mark.parametrize(
+    ("record", "rejection", "image"),
+    [
+        (RECORD_TEXT, None, png(MAX_IMAGE_BYTES + 1)),
+        (RECORD_TEXT, None, b"GIF89a" + b"\x00" * 64),
+        (RECORD_TEXT, None, b""),
+        (None, None, png()),
+        (b"", None, png()),
+        (None, "capture_failed", png()),
+    ],
+    ids=["too-large", "not-a-png", "empty-picture", "no-record", "empty-record", "beside-a-rejection"],
+)
+async def test_workspace_hub_read_refuses_a_malformed_picture_and_still_takes_the_record_alone(
+    record, rejection, image
+):
+    hub, stream = _ready()
+    reading, read_id = await _asked(hub, stream)
+    with pytest.raises(WorkspaceError) as refused:
+        hub.answer_record("w-A", read_id, record, rejection, image)
+    assert (refused.value.code, refused.value.status) == ("invalid_answer", 422)
+    assert not reading.done()
+    hub.answer_record("w-A", read_id, RECORD_TEXT)
+    assert await asyncio.wait_for(reading, 1) == {"record": RECORD_TEXT}
+
+
+async def test_workspace_hub_read_takes_a_picture_by_the_same_rules_as_a_record():
+    """Only from the asked window, only under its id, only once, and not after the time limit."""
+    clock = Clock()
+    hub, stream = _ready(clock)
+    reading, read_id = await _asked(hub, stream)
+    for window, rid in (("w-B", read_id), ("w-A", "r-e1-9")):
+        with pytest.raises(WorkspaceError) as refused:
+            hub.answer_record(window, rid, RECORD_TEXT, image=png())
+        assert refused.value.code == "not_asked", (window, rid)
+    hub.answer_record("w-A", read_id, RECORD_TEXT, image=png())
+    with pytest.raises(WorkspaceError) as second:
+        hub.answer_record("w-A", read_id, RECORD_TEXT, image=png(80))
+    assert second.value.code == "not_asked"
+    assert await asyncio.wait_for(reading, 1) == {"record": RECORD_TEXT, "image": png()}
+
+    late, late_id = await _asked(hub, stream)
+    clock.ms += workspace_module.READ_MS
+    with pytest.raises(WorkspaceError) as refused:
+        hub.answer_record("w-A", late_id, RECORD_TEXT, image=png())
+    assert refused.value.code == "not_asked"
+    assert await asyncio.wait_for(late, 1) == {"reason": "no_answer"}
+
+
+@pytest.mark.parametrize("rejection", ["not_a_screen", "screen_failed", "capture_failed"])
 async def test_workspace_hub_read_ends_with_the_window_rejection(rejection: str):
     hub, stream = _ready()
     reading, read_id = await _asked(hub, stream)

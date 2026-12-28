@@ -2,10 +2,11 @@
 
 The ``canopy-operator`` skill restates the workspace protocol for an agent: every verb, the drop
 vocabulary, every command status, every rejection and refusal reason, each tool's query grammar
-with one example, how to load an arrangement in one call, and the rules that keep the agent out
-of the operator's way. The names and the examples are
-pinned here to the shared fixture set (``fixtures/workspace/``) and to the hub, so the skill
-cannot drift from what the server and the viewer do. The ``canopy-panel-builder`` skill's last
+with one example, how to load an arrangement in one call, how to read what a tab shows and open a
+logged view again, and the rules that keep the agent out of the operator's way. The names and the
+examples are pinned here to the shared fixture set (``fixtures/workspace/``), to the hub and to
+``get_screen_record``, so the skill cannot drift from what the server and the viewer do. The
+README's own lists of the same names are pinned with them. The ``canopy-panel-builder`` skill's last
 step opens the screen through the workspace and keeps the url as the fallback.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import re
 import json
+import inspect
 from pathlib import Path
 
 import pytest
@@ -20,10 +22,12 @@ import pytest
 from canopy_mcp import workspace
 from canopy_mcp.layout import check_layout
 from canopy_mcp.validate import TOOL_IDS
+from canopy_mcp.tools.screen_record import PARTS_OF, get_screen_record
 from tests.canopy_mcp.test_workspace_fixtures import (
     VERBS,
     QUERIES,
     DESTRUCTIVE,
+    READ_REASONS,
     REFUSAL_REASONS,
     COMMAND_STATUSES,
     REJECTION_REASONS,
@@ -34,6 +38,7 @@ from tests.canopy_mcp.test_workspace_fixtures import (
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "canopy_mcp" / "skill"
 OPERATOR = (PACKAGE / "operator" / "SKILL.md").read_bytes().decode("ascii")
 BUILDER = (PACKAGE / "SKILL.md").read_bytes().decode("ascii")
+README = (PACKAGE.parent / "README.md").read_text(encoding="utf-8")
 
 
 def _section(text: str, heading: str, level: str = "##") -> str:
@@ -212,6 +217,100 @@ def test_skill_content_states_the_trace_range_rule() -> None:
     assert "`from` must be before `to`" in section
     assert "No `range` means `-1h`" in section
     assert '`"v":1`' in section
+
+
+# --- reading a tab, and a tab opened from a record ----------------------------------------
+
+
+def _flat(text: str) -> str:
+    """The text with its line breaks as spaces, so a phrase is found wherever it wraps."""
+    return re.sub(r"\s+", " ", text)
+
+
+def test_skill_content_names_every_reason_a_read_gives_no_record() -> None:
+    section = _section(OPERATOR, "What the screen shows")
+    listed = section.split("No record is an answer", 1)[1]
+    named = {
+        name for item in re.findall(r"^- (.*?):", listed, flags=re.MULTILINE) for name in re.findall(r"`(\w+)`", item)
+    }
+    assert named == READ_REASONS | {"workspace_off", "unknown_capture"}
+    assert "a tool that keeps no records" in _flat(listed)
+
+
+@pytest.mark.parametrize(
+    ("kind", "lead"), [("screen", "- Parts of a screen: "), ("tool", "- Parts of a tool's view, ")]
+)
+def test_skill_content_names_the_parts_of_each_kind_of_record(kind: str, lead: str) -> None:
+    section = _section(OPERATOR, "What the screen shows")
+    item = _flat(section.split(lead, 1)[1].split("\n- ", 1)[0].split("\n\n", 1)[0])
+    parts = item.split(": ", 1)[1] if kind == "tool" else item
+    assert re.findall(r"`(\w+)`", parts.split(". ", 1)[0]) == list(PARTS_OF[kind])
+
+
+def test_skill_content_the_paging_arguments_are_the_tools() -> None:
+    arguments = set(inspect.signature(getattr(get_screen_record, "fn", get_screen_record)).parameters)
+    section = _flat(_section(OPERATOR, "What the screen shows"))
+    assert {"capture", "part", "channels", "column"} <= arguments
+    assert "`channels` with part `widgets`" in section
+    assert "part `column` with the argument `column`" in section
+
+
+def test_skill_content_says_how_a_tools_record_tells_disconnected_and_recorded() -> None:
+    section = _flat(_section(OPERATOR, "What the screen shows"))
+    assert "Part `channels` tells what was disconnected: `connected` is `false`" in section
+    assert "`null` when that is not known" in section
+    assert "`mode` is `recorded` when the tab was opened to show it" in section
+    assert "Never report a recorded value as a present one" in section
+    assert "`subtracted` `true` the reference is already taken off" in section
+
+
+def test_skill_content_logs_the_operators_own_tab() -> None:
+    section = _flat(_section(OPERATOR, "What the screen shows"))
+    assert "`record_path` and `image_path` of `capture`" in section
+    assert "logbook tool" in section and "`screenshot` renders a screen anew" in section
+
+
+def test_skill_content_opens_a_logged_view_with_what_the_hub_takes() -> None:
+    preamble = _section(OPERATOR, "Tool queries").split("\n### ", 1)[0]
+    shows = re.findall(r'^- `show: "(\w+)"`', preamble, flags=re.MULTILINE)
+    assert sorted(shows) == sorted(workspace.SHOWS)
+    for show in shows:
+        args = {"tool": "waveform", "record": "1-abc", "show": show}
+        assert workspace.check_batch([{"cmd": "open_tool", "args": args}]) is None
+        assert workspace.check_batch([{"cmd": "open_tool", "args": args | {"query": ""}}]) is not None
+    flat = _flat(preamble)
+    assert "without `query`" in flat
+    assert "`record` is the source id, `<n>-<entry id>`, that the host gives" in flat
+    assert f"send `wait_s` {workspace.MAX_WAIT_S:g}" in flat
+
+
+def test_skill_content_changes_a_tab_with_a_record_by_its_whole_query() -> None:
+    flat = _flat(_section(OPERATOR, "Tool queries").split("\n### ", 1)[0])
+    assert "take its `query` from `state.instances`" in flat
+    assert "send all of it with `set_query`" in flat
+    assert "A key you leave out gets its default, never the logged value" in flat
+    assert 'open it with `show: "recorded"`' in flat and "one more `pv=<NAME>`" in flat
+
+
+def test_skill_content_names_the_keys_only_a_tab_with_a_record_has() -> None:
+    section = _section(_section(OPERATOR, "Tool queries"), "waveform", "###")
+    grammar, extra = section.split("On a tab with a `record`, and only there", 1)
+    assert set(re.findall(r"^- `(\w+)=", extra, flags=re.MULTILINE)) == {"delta", "snap", "held", "dhide", "keep"}
+    for key in ("snap", "held", "dhide", "keep"):
+        assert f"{key}=" not in grammar
+
+
+def test_skill_content_the_readme_names_the_same_record_arguments_and_reasons() -> None:
+    row = _table(_section(README, "The two tools", "###"))["open_tool"].split("|")[0]
+    required, optional = workspace.VERBS["open_tool"]
+    assert set(re.findall(r"`([a-z_]+)\??`", row)) == set(required) | set(optional)
+    envelope = _section(README, "The result envelope", "###")
+    assert {reason for reason in REJECTION_REASONS if f"`{reason}`" in envelope} == REJECTION_REASONS
+    reading = _section(README, "Reading the window's record", "###")
+    assert {reason for reason in READ_REASONS if f"`{reason}`" in reading} == READ_REASONS
+    records = _section(README, "Screen records", "###")
+    for part in {part for parts in PARTS_OF.values() for part in parts}:
+        assert f"`{part}`" in records
 
 
 # --- the rules ----------------------------------------------------------------------------

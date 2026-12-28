@@ -6,12 +6,16 @@
     "args: the closed argument set (the hub refuses anything else as invalid_command). extras: the applied result's extra fields. destructive: whether an applied changed:true command pushes a group on the closed-tabs stack.",
     "Each case runs in context.json's context (with the case's context keys replaced whole): command {cmd, args} -> result, the command's result entry without its id.",
     "after, when present: the open tab keys in strip order and the active key once the command is applied.",
-    "A no-op is applied {changed: false}; a destructive no-op pushes no group and carries no group extra."
+    "A no-op is applied {changed: false}; a destructive no-op pushes no group and carries no group extra.",
+    "instance, when present: the entry of the result's (or the command's) key in the posted state's instances once the command is applied.",
+    "record opens a tool from the record the host keeps under that source id; it is applied only once the tool says it opened the record (context.json's records), and query is the one the tool reported."
   ],
   "verb": "open_tool",
   "args": {
     "tool": "trace | correlation | waveform, required",
-    "query": "string, optional"
+    "query": "string, optional",
+    "record": "source id <n>-<entry id>, at most 256 characters; with show, never with query",
+    "show": "live | recorded; with record"
   },
   "extras": [
     "key"
@@ -89,6 +93,78 @@
           "@trace/2"
         ],
         "active": "@trace/2"
+      }
+    },
+    {
+      "name": "open_tool opens a record live",
+      "command": {
+        "cmd": "open_tool",
+        "args": {
+          "tool": "waveform",
+          "record": "1-20261224-orbit",
+          "show": "live"
+        }
+      },
+      "result": {
+        "status": "applied",
+        "changed": true,
+        "key": "@waveform"
+      },
+      "after": {
+        "tabs": [
+          "library/linac/LinacView?SR=1",
+          "library/xfer/TransferView",
+          "@trace",
+          "library/sr/overview",
+          "@waveform"
+        ],
+        "active": "@waveform"
+      },
+      "instance": {
+        "tool": "waveform",
+        "n": 1,
+        "query": "pv=SR:ORBIT:X&xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+        "view": null,
+        "record": {
+          "source": "1-20261224-orbit",
+          "show": "live"
+        }
+      }
+    },
+    {
+      "name": "open_tool opens a record recorded",
+      "command": {
+        "cmd": "open_tool",
+        "args": {
+          "tool": "waveform",
+          "record": "1-20261224-orbit",
+          "show": "recorded"
+        }
+      },
+      "result": {
+        "status": "applied",
+        "changed": true,
+        "key": "@waveform"
+      },
+      "after": {
+        "tabs": [
+          "library/linac/LinacView?SR=1",
+          "library/xfer/TransferView",
+          "@trace",
+          "library/sr/overview",
+          "@waveform"
+        ],
+        "active": "@waveform"
+      },
+      "instance": {
+        "tool": "waveform",
+        "n": 1,
+        "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+        "view": null,
+        "record": {
+          "source": "1-20261224-orbit",
+          "show": "recorded"
+        }
       }
     }
   ]

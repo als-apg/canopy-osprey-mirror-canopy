@@ -9,7 +9,8 @@
     "A claim or report body is {windowId, seq, shown, state, truncated?}; truncated is true when the window reduced an oversize state. An error body is {code, detail}; expect names the code only.",
     "Every workspace route, the event stream included, refuses a Sec-Fetch-Site that is present and neither same-origin nor none with 403 cross_site, before it reads the body or the hub.",
     "Bodies are at most 131072 bytes (413 too_large); a state that breaks the hub's normalisation is 422 invalid_state.",
-    "A report whose seq is not above the window's high-water mark is answered 204 and changes nothing."
+    "A report whose seq is not above the window's high-water mark is answered 204 and changes nothing.",
+    "An instance of a tool tab with a record carries record {source, show} beside its query, the one the tool reported; an instance without a record has no such key."
   ],
   "route": "report",
   "cases": [
@@ -1448,6 +1449,680 @@
         "status": 413,
         "body": {
           "code": "too_large"
+        }
+      }
+    },
+    {
+      "name": "an instance with a record",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "path": "active",
+        "body": {
+          "windowId": "w-A",
+          "seq": 42,
+          "shown": true,
+          "state": {
+            "tabs": [
+              {
+                "key": "library/linac/LinacView?SR=1",
+                "kind": "screen",
+                "canBack": true,
+                "canForward": false
+              },
+              {
+                "key": "library/xfer/TransferView",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@trace",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "library/sr/overview",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@waveform",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              }
+            ],
+            "active": "@waveform",
+            "layout": {
+              "split": "row",
+              "items": [
+                {
+                  "tile": "t1",
+                  "tabs": [
+                    "library/linac/LinacView?SR=1",
+                    "library/sr/overview"
+                  ],
+                  "showing": "library/linac/LinacView?SR=1",
+                  "size": 0.6
+                },
+                {
+                  "split": "column",
+                  "items": [
+                    {
+                      "tile": "t2",
+                      "tabs": [
+                        "library/xfer/TransferView"
+                      ],
+                      "showing": "library/xfer/TransferView"
+                    },
+                    {
+                      "tile": "t3",
+                      "tabs": [
+                        "@trace",
+                        "@waveform"
+                      ],
+                      "showing": "@waveform"
+                    }
+                  ],
+                  "size": 0.4
+                }
+              ]
+            },
+            "zoom": {
+              "library/linac/LinacView": {
+                "mode": "fit"
+              },
+              "library/xfer/TransferView": {
+                "mode": "manual",
+                "percent": 75
+              },
+              "library/sr/overview": {
+                "mode": "fit"
+              }
+            },
+            "instances": {
+              "@trace": {
+                "tool": "trace",
+                "n": 1,
+                "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h",
+                "view": null
+              },
+              "@waveform": {
+                "tool": "waveform",
+                "n": 1,
+                "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+                "view": null,
+                "record": {
+                  "source": "1-20261224-orbit",
+                  "show": "recorded"
+                }
+              }
+            },
+            "toolMru": [
+              "@waveform",
+              "@trace"
+            ],
+            "labels": {
+              "library/linac/LinacView?SR=1": "LINAC View",
+              "library/xfer/TransferView": "XFER View",
+              "@trace": "Data Browser",
+              "library/sr/overview": "Storage Ring",
+              "@waveform": "Waveform"
+            }
+          }
+        }
+      },
+      "expect": {
+        "status": 204
+      },
+      "then": [
+        {
+          "actor": "agent",
+          "do": "get_workspace",
+          "expect": {
+            "seq": 42,
+            "state": {
+              "instances": {
+                "@trace": {
+                  "tool": "trace",
+                  "n": 1,
+                  "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h",
+                  "view": null
+                },
+                "@waveform": {
+                  "tool": "waveform",
+                  "n": 1,
+                  "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+                  "view": null,
+                  "record": {
+                    "source": "1-20261224-orbit",
+                    "show": "recorded"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a record without show",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "path": "active",
+        "body": {
+          "windowId": "w-A",
+          "seq": 42,
+          "shown": true,
+          "state": {
+            "tabs": [
+              {
+                "key": "library/linac/LinacView?SR=1",
+                "kind": "screen",
+                "canBack": true,
+                "canForward": false
+              },
+              {
+                "key": "library/xfer/TransferView",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@trace",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "library/sr/overview",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@waveform",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              }
+            ],
+            "active": "@waveform",
+            "layout": {
+              "split": "row",
+              "items": [
+                {
+                  "tile": "t1",
+                  "tabs": [
+                    "library/linac/LinacView?SR=1",
+                    "library/sr/overview"
+                  ],
+                  "showing": "library/linac/LinacView?SR=1",
+                  "size": 0.6
+                },
+                {
+                  "split": "column",
+                  "items": [
+                    {
+                      "tile": "t2",
+                      "tabs": [
+                        "library/xfer/TransferView"
+                      ],
+                      "showing": "library/xfer/TransferView"
+                    },
+                    {
+                      "tile": "t3",
+                      "tabs": [
+                        "@trace",
+                        "@waveform"
+                      ],
+                      "showing": "@waveform"
+                    }
+                  ],
+                  "size": 0.4
+                }
+              ]
+            },
+            "zoom": {
+              "library/linac/LinacView": {
+                "mode": "fit"
+              },
+              "library/xfer/TransferView": {
+                "mode": "manual",
+                "percent": 75
+              },
+              "library/sr/overview": {
+                "mode": "fit"
+              }
+            },
+            "instances": {
+              "@trace": {
+                "tool": "trace",
+                "n": 1,
+                "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h",
+                "view": null
+              },
+              "@waveform": {
+                "tool": "waveform",
+                "n": 1,
+                "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+                "view": null,
+                "record": {
+                  "source": "1-20261224-orbit"
+                }
+              }
+            },
+            "toolMru": [
+              "@waveform",
+              "@trace"
+            ],
+            "labels": {
+              "library/linac/LinacView?SR=1": "LINAC View",
+              "library/xfer/TransferView": "XFER View",
+              "@trace": "Data Browser",
+              "library/sr/overview": "Storage Ring",
+              "@waveform": "Waveform"
+            }
+          }
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_state"
+        }
+      }
+    },
+    {
+      "name": "a record whose source is no source id",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "path": "active",
+        "body": {
+          "windowId": "w-A",
+          "seq": 42,
+          "shown": true,
+          "state": {
+            "tabs": [
+              {
+                "key": "library/linac/LinacView?SR=1",
+                "kind": "screen",
+                "canBack": true,
+                "canForward": false
+              },
+              {
+                "key": "library/xfer/TransferView",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@trace",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "library/sr/overview",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@waveform",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              }
+            ],
+            "active": "@waveform",
+            "layout": {
+              "split": "row",
+              "items": [
+                {
+                  "tile": "t1",
+                  "tabs": [
+                    "library/linac/LinacView?SR=1",
+                    "library/sr/overview"
+                  ],
+                  "showing": "library/linac/LinacView?SR=1",
+                  "size": 0.6
+                },
+                {
+                  "split": "column",
+                  "items": [
+                    {
+                      "tile": "t2",
+                      "tabs": [
+                        "library/xfer/TransferView"
+                      ],
+                      "showing": "library/xfer/TransferView"
+                    },
+                    {
+                      "tile": "t3",
+                      "tabs": [
+                        "@trace",
+                        "@waveform"
+                      ],
+                      "showing": "@waveform"
+                    }
+                  ],
+                  "size": 0.4
+                }
+              ]
+            },
+            "zoom": {
+              "library/linac/LinacView": {
+                "mode": "fit"
+              },
+              "library/xfer/TransferView": {
+                "mode": "manual",
+                "percent": 75
+              },
+              "library/sr/overview": {
+                "mode": "fit"
+              }
+            },
+            "instances": {
+              "@trace": {
+                "tool": "trace",
+                "n": 1,
+                "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h",
+                "view": null
+              },
+              "@waveform": {
+                "tool": "waveform",
+                "n": 1,
+                "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+                "view": null,
+                "record": {
+                  "source": "orbit",
+                  "show": "live"
+                }
+              }
+            },
+            "toolMru": [
+              "@waveform",
+              "@trace"
+            ],
+            "labels": {
+              "library/linac/LinacView?SR=1": "LINAC View",
+              "library/xfer/TransferView": "XFER View",
+              "@trace": "Data Browser",
+              "library/sr/overview": "Storage Ring",
+              "@waveform": "Waveform"
+            }
+          }
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_state"
+        }
+      }
+    },
+    {
+      "name": "a record that is null",
+      "setup": [
+        {
+          "actor": "window:A",
+          "do": "claim",
+          "seq": 41,
+          "shown": true,
+          "state": "$sample",
+          "expect": {
+            "status": 200,
+            "body": {
+              "active": true,
+              "previous": null,
+              "epoch": "e1"
+            }
+          }
+        },
+        {
+          "actor": "window:A",
+          "do": "connect",
+          "expect": {
+            "status": 200,
+            "events": [
+              {
+                "event": "hello",
+                "data": {
+                  "epoch": "e1",
+                  "activeWindow": "w-A",
+                  "seq": 41
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "path": "active",
+        "body": {
+          "windowId": "w-A",
+          "seq": 42,
+          "shown": true,
+          "state": {
+            "tabs": [
+              {
+                "key": "library/linac/LinacView?SR=1",
+                "kind": "screen",
+                "canBack": true,
+                "canForward": false
+              },
+              {
+                "key": "library/xfer/TransferView",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@trace",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "library/sr/overview",
+                "kind": "screen",
+                "canBack": false,
+                "canForward": false
+              },
+              {
+                "key": "@waveform",
+                "kind": "tool",
+                "canBack": false,
+                "canForward": false
+              }
+            ],
+            "active": "@waveform",
+            "layout": {
+              "split": "row",
+              "items": [
+                {
+                  "tile": "t1",
+                  "tabs": [
+                    "library/linac/LinacView?SR=1",
+                    "library/sr/overview"
+                  ],
+                  "showing": "library/linac/LinacView?SR=1",
+                  "size": 0.6
+                },
+                {
+                  "split": "column",
+                  "items": [
+                    {
+                      "tile": "t2",
+                      "tabs": [
+                        "library/xfer/TransferView"
+                      ],
+                      "showing": "library/xfer/TransferView"
+                    },
+                    {
+                      "tile": "t3",
+                      "tabs": [
+                        "@trace",
+                        "@waveform"
+                      ],
+                      "showing": "@waveform"
+                    }
+                  ],
+                  "size": 0.4
+                }
+              ]
+            },
+            "zoom": {
+              "library/linac/LinacView": {
+                "mode": "fit"
+              },
+              "library/xfer/TransferView": {
+                "mode": "manual",
+                "percent": 75
+              },
+              "library/sr/overview": {
+                "mode": "fit"
+              }
+            },
+            "instances": {
+              "@trace": {
+                "tool": "trace",
+                "n": 1,
+                "query": "pv=SR:DIAG:DCCT:01:CURRENT:RB&range=-1h",
+                "view": null
+              },
+              "@waveform": {
+                "tool": "waveform",
+                "n": 1,
+                "query": "xaxis=source&delta=1&persist=1&avg=1&hz=10&elems=:&dec=4096&draw=dashed&spread=1&legend=1&grid=1&cross=0&tip=1&drag=zoom&rail=1&stats=0&dist=0&yauto=1&ylog=0&y2auto=1&y2log=0&xauto=1&dhide=",
+                "view": null,
+                "record": null
+              }
+            },
+            "toolMru": [
+              "@waveform",
+              "@trace"
+            ],
+            "labels": {
+              "library/linac/LinacView?SR=1": "LINAC View",
+              "library/xfer/TransferView": "XFER View",
+              "@trace": "Data Browser",
+              "library/sr/overview": "Storage Ring",
+              "@waveform": "Waveform"
+            }
+          }
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "code": "invalid_state"
         }
       }
     }

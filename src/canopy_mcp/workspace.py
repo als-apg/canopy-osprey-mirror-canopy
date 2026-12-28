@@ -16,7 +16,8 @@ The slot (protocol 1):
 - **Every state is normalised** before it is kept: a closed schema, canonical tab keys (screen
   ``<category>/<id>`` plus canonical macros, at most 16, values at most 64 printable ASCII
   characters without whitespace; tools ``@<tool>`` / ``@<tool>/<n>``), queries of at most 4096
-  bytes of printable ASCII, labels of at most 120 characters with control and format characters
+  bytes of printable ASCII, on a tool tab opened from a record its ``record`` ``{source, show}``,
+  labels of at most 120 characters with control and format characters
   stripped (:func:`canopy_mcp.text.strip_forbidden`). The layout is the dock form of the layout
   tree (:mod:`canopy_mcp.layout`; tiles with tabs, a root Tile allowed, no depth cap, at most
   32 KiB) holding every open tab exactly once, and ``null`` exactly when no tab is open. Anything else is :class:`WorkspaceError` ``invalid_state``.
@@ -24,9 +25,9 @@ The slot (protocol 1):
 Batches:
 
 - :meth:`Hub.enqueue` checks shape only (verb enum, argument names, types and enums, the
-  structured ``source``, ``target``, ``members`` and ``layout`` arguments, 1 to 20 commands,
-  macro and query bounds, ``base`` on every batch with a command that names a tile id) and
-  refuses ``invalid_command``; a ``batch_id`` this epoch
+  structured ``source``, ``target``, ``members`` and ``layout`` arguments, the form of a
+  ``record``'s source id, 1 to 20 commands, macro and query bounds, ``base`` on every batch
+  with a command that names a tile id) and refuses ``invalid_command``; a ``batch_id`` this epoch
   minted returns that batch and enqueues nothing, any other is ``unknown_batch``; then
   ``no_window`` (no active window, or its stream gone for 3 s), ``stale_state`` (``base.window``
   is not the active window; ``base.seq`` is the viewer's to check), ``window_hidden`` and
@@ -46,15 +47,18 @@ Batches:
 
 The window read (no workspace command):
 
-- :meth:`Hub.read_record` asks the active window for the record of what it shows. It answers
-  ``no_window`` at once when no window is present (or the hub is closed), ``window_hidden`` when
-  the active window is not shown, and ``no_answer`` when that window has no stream. Otherwise
-  it sends a ``read_record`` event ``{id}`` (ids ``r-<epoch>-<n>``) to the active window's
-  current stream only, and waits.
+- :meth:`Hub.read_record` asks the active window for the record and the picture of what it
+  shows. It answers ``no_window`` at once when no window is present (or the hub is closed),
+  ``window_hidden`` when the active window is not shown, and ``no_answer`` when that window has
+  no stream. Otherwise
+  it sends a ``read_record`` event ``{id, image: true}`` (ids ``r-<epoch>-<n>``; ``image``
+  says that a picture is wanted) to the active window's current stream only, and waits.
 - :meth:`Hub.answer_record` takes the window's answer under that id: the record text as raw
-  bytes (1 to :data:`MAX_RECORD_BYTES`), or a rejection ``not_a_screen`` / ``screen_failed``.
-  It is taken once, only from the window that was asked; any other answer is ``not_asked``,
-  a malformed one ``invalid_answer``.
+  bytes (1 to :data:`MAX_RECORD_BYTES`), alone or with a PNG of at most
+  :data:`MAX_IMAGE_BYTES`, or a rejection ``not_a_screen`` / ``screen_failed`` /
+  ``capture_failed``. It is taken once, only from the window that was asked; any other answer
+  is ``not_asked``, a malformed one ``invalid_answer``. Neither ends the read, so a window
+  whose picture is refused can still answer with the record alone.
 - A read ends ``no_answer`` :data:`READ_MS` after it started, or at once when the stream it
   went to ends: another window claims the slot, the stream is replaced, the window says
   goodbye or goes away, or the hub closes.
@@ -77,7 +81,8 @@ from collections import OrderedDict, deque
 from urllib.parse import unquote
 from collections.abc import Mapping, Callable
 
-from canopy_mcp.text import strip_forbidden
+from canopy_mcp.png import png_size
+from canopy_mcp.text import strip_forbidden, has_forbidden_char
 from canopy_mcp.store import id_pattern
 from canopy_mcp.layout import LayoutRefused, check_layout
 from canopy_mcp.validate import TOOL_IDS, MAX_QUERY_BYTES, compact_size, query_problem
@@ -96,6 +101,7 @@ MAX_LABEL = 120
 MAX_LAYOUT_BYTES = 32 * 1024
 MAX_VIEW_BYTES = 4096
 MAX_WINDOW_ID = 128
+MAX_SOURCE_ID = 256
 MIN_PERCENT, MAX_PERCENT = 10, 400
 
 DELIVERY_MS = 10_000
@@ -107,16 +113,20 @@ READ_MS = 10_000
 """A window read nobody answered ends ``no_answer`` at its start + this."""
 MAX_RECORD_BYTES = 1_048_576
 """The largest record text a window may answer with (Contract 1's limit of the full record)."""
+MAX_IMAGE_BYTES = 2_621_440
+"""The largest picture a window may send with its record: both together pass a proxy limit of 4 MiB."""
 
 SCREEN_CATEGORIES = ("library", "drafts")
 SIDES = ("left", "right", "top", "bottom")
 AS = ("tabs", "side", "layout")
 STEPS = ("in", "out", "fit", "actual")
+SHOWS = ("live", "recorded")
+"""How a tool opened from a record shows it: with live data, or the recorded curves."""
 
 # verb -> (required argument names, optional argument names)
 VERBS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "open": (frozenset({"ref"}), frozenset({"macros"})),
-    "open_tool": (frozenset({"tool"}), frozenset({"query"})),
+    "open_tool": (frozenset({"tool"}), frozenset({"query", "record", "show"})),
     "focus": (frozenset({"key"}), frozenset()),
     "close_tab": (frozenset({"key"}), frozenset()),
     "close_tile": (frozenset({"tile"}), frozenset()),
@@ -133,19 +143,20 @@ VERBS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "zoom": (frozenset({"key"}), frozenset({"step", "percent"})),
     "reset_layout": (frozenset(), frozenset()),
 }
-_ENUMS = {"as": AS, "step": STEPS, "tool": TOOL_IDS}
+_ENUMS = {"as": AS, "step": STEPS, "tool": TOOL_IDS, "show": SHOWS}
 
 REFUSAL_REASONS = ("no_window", "window_hidden", "queue_full", "invalid_command", "stale_state", "unknown_batch")
 POSTED_STATUSES = ("applied", "rejected", "skipped")
-READ_REJECTIONS = ("not_a_screen", "screen_failed")
+READ_REJECTIONS = ("not_a_screen", "screen_failed", "capture_failed")
 """What a window may answer a read with instead of a record."""
-READ_REASONS = ("no_window", "window_hidden", "not_a_screen", "screen_failed", "no_answer")
+READ_REASONS = ("no_window", "window_hidden", "not_a_screen", "screen_failed", "capture_failed", "no_answer")
 """Every way a window read ends without a record."""
 # What a posted command result may carry besides id and status, and the types it may have.
 # The layout a command leaves is the document's state.layout, never a result extra.
 _RESULT_EXTRAS: dict[str, tuple[type, ...]] = {
     "changed": (bool,),
     "reason": (str,),
+    "message": (str,),
     "after": (str,),
     "key": (str,),
     "group": (str,),
@@ -157,9 +168,13 @@ _RESULT_EXTRAS: dict[str, tuple[type, ...]] = {
 STATE_KEYS = frozenset({"tabs", "active", "layout", "zoom", "instances", "toolMru", "labels"})
 TAB_KEYS = frozenset({"key", "kind", "canBack", "canForward"})
 INSTANCE_KEYS = frozenset({"tool", "n", "query", "view"})
+INSTANCE_OPTIONAL_KEYS = frozenset({"record"})
+"""``record`` is there exactly while the tab has a record."""
+RECORD_KEYS = frozenset({"source", "show"})
 
 _MACRO_VALUE = re.compile(rf"[\x21-\x7e]{{0,{MAX_MACRO_VALUE}}}")
 _PRINTABLE = re.compile(r"[\x20-\x7e]*")
+_SOURCE_ID = re.compile(r"[1-9][0-9]*-.+")
 _WINDOW_ID = re.compile(rf"[\x21-\x7e]{{1,{MAX_WINDOW_ID}}}")
 _TOOL_KEY = re.compile(rf"@({'|'.join(TOOL_IDS)})(?:/([1-9][0-9]{{0,5}}))?")
 
@@ -221,6 +236,18 @@ def _check_macros(value: Any) -> str | None:
 
 def _name(value: Any) -> bool:
     return isinstance(value, str) and value != ""
+
+
+def _check_source_id(value: Any) -> str | None:
+    """A record's source id: ``<n>-<entry id>``, the host's name for the record."""
+    if (
+        isinstance(value, str)
+        and len(value) <= MAX_SOURCE_ID
+        and _SOURCE_ID.fullmatch(value)
+        and not has_forbidden_char(value, in_name=True)
+    ):
+        return None
+    return f"record must be a source id <n>-<entry id> of at most {MAX_SOURCE_ID} characters"
 
 
 def _check_member(value: Any, where: str) -> str | None:
@@ -307,6 +334,8 @@ def _check_arg(name: str, value: Any) -> str | None:
         return _check_macros(value)
     if name == "query":
         return query_problem(value)
+    if name == "record":
+        return _check_source_id(value)
     if name == "percent":
         if not _is_int(value) or not MIN_PERCENT <= value <= MAX_PERCENT:
             return f"percent must be an integer from {MIN_PERCENT} to {MAX_PERCENT}"
@@ -358,6 +387,11 @@ def check_command(command: Any) -> str | None:
         problem = _check_arg(name, value)
         if problem:
             return f"{verb}: {problem}"
+    if verb == "open_tool":
+        if "query" in args and ("record" in args or "show" in args):
+            return "open_tool takes query, or record with show, not both"
+        if ("record" in args) != ("show" in args):
+            return "open_tool takes record and show together"
     if verb == "zoom" and len({"step", "percent"} & set(args)) != 1:
         return "zoom takes exactly one of step and percent"
     if verb == "open_set":
@@ -401,14 +435,16 @@ def _invalid(detail: str) -> WorkspaceError:
     return WorkspaceError("invalid_state", detail)
 
 
-def _closed(doc: Any, allowed: frozenset[str], where: str, exact: bool = True) -> Mapping[str, Any]:
+def _closed(
+    doc: Any, required: frozenset[str], where: str, optional: frozenset[str] = frozenset()
+) -> Mapping[str, Any]:
     if not isinstance(doc, dict):
         raise _invalid(f"{where} must be an object")
-    extra = set(doc) - allowed
+    extra = set(doc) - required - optional
     if extra:
         raise _invalid(f"{where} has unknown key(s): {', '.join(sorted(map(str, extra)))}")
-    if exact and set(doc) != allowed:
-        raise _invalid(f"{where} must carry {', '.join(sorted(allowed))}")
+    if not required <= set(doc):
+        raise _invalid(f"{where} must carry {', '.join(sorted(required))}")
     return doc
 
 
@@ -466,6 +502,17 @@ def clean_label(label: Any, where: str) -> str:
     if len(cleaned) > MAX_LABEL:
         raise _invalid(f"{where} must be at most {MAX_LABEL} characters")
     return cleaned
+
+
+def _instance_record(record: Any, where: str) -> dict[str, str]:
+    """The record a tool tab was opened from, and how it is shown."""
+    _closed(record, RECORD_KEYS, where)
+    problem = _check_source_id(record["source"])
+    if problem:
+        raise _invalid(f"{where}.source: {problem}")
+    if not isinstance(record["show"], str) or record["show"] not in SHOWS:
+        raise _invalid(f"{where}.show must be one of {', '.join(SHOWS)}")
+    return {"source": record["source"], "show": record["show"]}
 
 
 def validate_window_layout(layout: Any, open_keys: list[str]) -> dict[str, Any] | None:
@@ -548,7 +595,7 @@ def normalise_state(state: Any) -> dict[str, Any]:
     out_instances: dict[str, Any] = {}
     for key, inst in instances.items():
         at = f"state.instances[{key!r}]"
-        _closed(inst, INSTANCE_KEYS, at)
+        _closed(inst, INSTANCE_KEYS, at, INSTANCE_OPTIONAL_KEYS)
         if (inst["tool"], inst["n"]) != tool_key(key) or not _is_int(inst["n"]):
             raise _invalid(f"{at} must name the tool and number of its key")
         query = _printable(inst["query"], f"{at}.query", MAX_QUERY_BYTES)
@@ -556,6 +603,8 @@ def normalise_state(state: Any) -> dict[str, Any]:
         if view is not None and (not isinstance(view, dict) or compact_size(view) > MAX_VIEW_BYTES):
             raise _invalid(f"{at}.view must be null or an object of at most {MAX_VIEW_BYTES} bytes")
         out_instances[key] = {"tool": inst["tool"], "n": inst["n"], "query": query, "view": copy.deepcopy(view)}
+        if "record" in inst:
+            out_instances[key]["record"] = _instance_record(inst["record"], f"{at}.record")
 
     mru = state["toolMru"]
     if (
@@ -609,6 +658,8 @@ def _clean_result(result: Mapping[str, Any]) -> dict[str, Any]:
             continue
         if isinstance(value, list):
             value = [item for item in value if isinstance(item, str)][:MAX_TABS]
+        if name == "message":  # a tool's own sentence
+            value = strip_forbidden(value)
         out[name] = value
     return out
 
@@ -1052,7 +1103,8 @@ class Hub:
     async def read_record(self) -> dict[str, Any]:
         """Ask the active window for its record: ``{"record": <bytes as received>}`` or ``{"reason": ...}``.
 
-        The reason is one of :data:`READ_REASONS`. Nothing else in the hub changes.
+        A window that sent a picture too adds ``"image": <the PNG's bytes>``. The reason is one
+        of :data:`READ_REASONS`. Nothing else in the hub changes.
         """
         now = self.tick()
         if self.closed or not self._present(now):
@@ -1065,7 +1117,7 @@ class Hub:
         read = _Read(f"r-{self.epoch}-{self._next_read}", stream, now, asyncio.get_running_loop().create_future())
         self._next_read += 1
         self._reads[read.id] = read
-        stream._push("read_record", {"id": read.id})
+        stream._push("read_record", {"id": read.id, "image": True})
         try:
             while read.outcome is None:
                 left_ms = read.started + READ_MS - self.clock()
@@ -1078,11 +1130,20 @@ class Hub:
         finally:
             self._reads.pop(read.id, None)
 
-    def answer_record(self, window_id: str, read_id: Any, record: bytes | None = None, rejection: Any = None) -> None:
+    def answer_record(
+        self,
+        window_id: str,
+        read_id: Any,
+        record: bytes | None = None,
+        rejection: Any = None,
+        image: bytes | None = None,
+    ) -> None:
         """The window's one answer to a read: the record text, or a rejection of :data:`READ_REJECTIONS`.
 
-        ``invalid_answer`` when it carries neither, both, an empty or oversized record or another
-        rejection; ``not_asked`` when that window has no open read under that id.
+        A record may bring ``image``, the PNG of the same view. ``invalid_answer`` when the answer
+        carries neither record nor rejection, both, an empty or oversized record, a picture that
+        is oversized, not a PNG or without a record, or another rejection; ``not_asked`` when that
+        window has no open read under that id.
         """
         if (record is None) == (rejection is None):
             raise WorkspaceError("invalid_answer", "an answer is a record or a rejection")
@@ -1090,11 +1151,26 @@ class Hub:
             raise WorkspaceError("invalid_answer", f"a rejection is one of {', '.join(READ_REJECTIONS)}")
         if record is not None and not 1 <= len(record) <= MAX_RECORD_BYTES:
             raise WorkspaceError("invalid_answer", f"a record is 1 to {MAX_RECORD_BYTES} bytes")
+        if image is not None:
+            if record is None:
+                raise WorkspaceError("invalid_answer", "a picture comes with a record")
+            if len(image) > MAX_IMAGE_BYTES:
+                raise WorkspaceError("invalid_answer", f"a picture is at most {MAX_IMAGE_BYTES} bytes")
+            try:
+                png_size(image)
+            except ValueError as exc:
+                raise WorkspaceError("invalid_answer", "the picture is not a PNG") from exc
         self.tick()
         read = self._reads.get(read_id) if isinstance(read_id, str) else None
         if read is None or read.outcome is not None or read.window != window_id:
             raise WorkspaceError("not_asked", "that window has no open read under that id")
-        self._finish_read(read, {"record": bytes(record)} if record is not None else {"reason": rejection})
+        if record is None:
+            self._finish_read(read, {"reason": rejection})
+            return
+        answer = {"record": bytes(record)}
+        if image is not None:
+            answer["image"] = bytes(image)
+        self._finish_read(read, answer)
 
     def _finish_read(self, read: _Read, outcome: dict[str, Any]) -> None:
         read.outcome = outcome

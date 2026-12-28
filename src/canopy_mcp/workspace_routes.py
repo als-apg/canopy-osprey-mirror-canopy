@@ -33,11 +33,17 @@ Paths are relative to :data:`WORKSPACE_PATH`, the path ``config.json`` advertise
   event (capability ``record``; :meth:`~canopy_mcp.workspace.Hub.answer_record`),
   ``204``. The body is the record text, ``application/json`` of at most
   :data:`~canopy_mcp.workspace.MAX_RECORD_BYTES` bytes, handed on as received and
-  never parsed here. With ``&reject=not_a_screen`` or ``&reject=screen_failed`` the
-  window answers that it has no record, and sends no body. ``409 not_asked`` for an
-  answer the hub did not ask that window for under that id (a second one, a late
-  one, another window's), ``422 invalid_answer`` for an empty body, a body beside a
-  rejection or an unknown rejection.
+  never parsed here; or ``multipart/form-data`` with exactly the parts ``record``
+  (that text) and ``image`` (a PNG of at most
+  :data:`~canopy_mcp.workspace.MAX_IMAGE_BYTES` bytes), each once. With
+  ``&reject=not_a_screen``, ``&reject=screen_failed`` or ``&reject=capture_failed``
+  the window answers that it has no record, and sends no body. ``409 not_asked`` for
+  an answer the hub did not ask that window for under that id (a second one, a late
+  one, another window's), ``413 too_large`` for a record or picture over its limit,
+  ``422 invalid_answer`` for an empty body, a picture that is not a PNG, a form of
+  other parts, a body beside a rejection or an unknown rejection. After any of these
+  refusals of the body the read is still open: a window whose picture is refused
+  answers again with the record alone.
 
 There is no route that accepts commands: a batch reaches the hub only from the
 ``set_workspace`` MCP tool, in process.
@@ -71,6 +77,8 @@ from sse_starlette.sse import AppStatus, EventSourceResponse
 from starlette.routing import Route
 from starlette.requests import Request
 from starlette.responses import Response
+from python_multipart.multipart import MultipartParser, parse_options_header
+from python_multipart.exceptions import FormParserError
 
 from canopy_mcp.http import (
     NO_CACHE,
@@ -82,6 +90,7 @@ from canopy_mcp.http import (
     code_detail_response,
 )
 from canopy_mcp.workspace import (
+    MAX_IMAGE_BYTES,
     MAX_RECORD_BYTES,
     Hub,
     Stream,
@@ -94,6 +103,10 @@ from canopy_mcp.workspace import (
 WORKSPACE_PATH = "workspace"
 
 MAX_BODY_BYTES = 128 * 1024
+# The parts of a record answer with a picture, and the most bytes each may have.
+ANSWER_PARTS = {"record": MAX_RECORD_BYTES, "image": MAX_IMAGE_BYTES}
+# The whole of such a body: both parts, and room for the boundaries and part headers.
+MAX_ANSWER_BYTES = sum(ANSWER_PARTS.values()) + 16 * 1024
 PING_S = 15.0
 WORKSPACE_CACHE_CONTROL = NO_CACHE
 # How long one wait on a stream lasts before the loop looks again (the hub settles its timers then).
@@ -136,6 +149,110 @@ async def _json_object(request: Request) -> tuple[dict[str, Any], Response | Non
     if not isinstance(body, dict):
         return {}, code_detail_response(422, "invalid_state", "the body must be a JSON object")
     return body, None
+
+
+class _PartTooLarge(Exception):
+    """A part of a record answer is over its limit."""
+
+
+class _AnswerForm:
+    """Takes the parts of a record answer with a picture out of its multipart body, byte for byte.
+
+    Starlette's form parser is no use here: it holds only parts without a file name to a
+    limit, and gives those back as text.
+    """
+
+    def __init__(self) -> None:
+        self.parts: dict[str, bytearray] = {}
+        self._name = ""
+        self._header = b""
+        self._value = b""
+        self._disposition = b""
+        self._ended = False
+
+    def read(self, body: bytes, boundary: bytes) -> dict[str, bytes]:
+        """The parts by name, every one of :data:`ANSWER_PARTS`.
+
+        ``_PartTooLarge`` for a part over its limit; ``ValueError`` for anything but one
+        complete form of exactly those parts.
+        """
+        parser = MultipartParser(
+            boundary,
+            {
+                "on_part_begin": self._part_begin,
+                "on_header_field": self._header_field,
+                "on_header_value": self._header_value,
+                "on_header_end": self._header_end,
+                "on_headers_finished": self._headers_finished,
+                "on_part_data": self._part_data,
+                "on_end": self._end,
+            },
+        )
+        parser.write(body)
+        parser.finalize()
+        if not self._ended:
+            raise ValueError("the form is cut off")
+        if missing := ANSWER_PARTS.keys() - self.parts.keys():
+            raise ValueError(f"the form has no part {' or '.join(sorted(missing))}")
+        return {name: bytes(data) for name, data in self.parts.items()}
+
+    def _part_begin(self) -> None:
+        self._disposition = b""
+
+    def _header_field(self, data: bytes, start: int, end: int) -> None:
+        self._header += data[start:end]
+
+    def _header_value(self, data: bytes, start: int, end: int) -> None:
+        self._value += data[start:end]
+
+    def _header_end(self) -> None:
+        if self._header.lower() == b"content-disposition":
+            self._disposition = self._value
+        self._header = self._value = b""
+
+    def _headers_finished(self) -> None:
+        _, options = parse_options_header(self._disposition)
+        self._name = options.get(b"name", b"").decode("latin-1")
+        if self._name not in ANSWER_PARTS or self._name in self.parts:
+            raise ValueError(f"a form has the parts {' and '.join(ANSWER_PARTS)}, each once")
+        self.parts[self._name] = bytearray()
+
+    def _part_data(self, data: bytes, start: int, end: int) -> None:
+        part, limit = self.parts[self._name], ANSWER_PARTS[self._name]
+        if len(part) + end - start > limit:
+            raise _PartTooLarge(f"the {self._name} exceeds {limit} bytes")
+        part += data[start:end]
+
+    def _end(self) -> None:
+        self._ended = True
+
+
+async def _answer_parts(request: Request) -> tuple[dict[str, bytes], Response | None]:
+    """A record answer's ``record``, and ``image`` when it is a form; or an error response (415, 413, 422).
+
+    The body is read to its end before a part is refused, so the window gets to read the
+    refusal and can answer again.
+    """
+    media, options = parse_options_header(request.headers.get("content-type"))
+    form = media.lower() == b"multipart/form-data"
+    if not form and not is_json_request(request):
+        return {}, code_detail_response(
+            415, "unsupported_media_type", "Content-Type must be application/json or multipart/form-data"
+        )
+    cap = MAX_ANSWER_BYTES if form else MAX_RECORD_BYTES
+    body = await read_capped_body(request, cap)
+    if body is None:
+        return {}, code_detail_response(413, "too_large", f"the body exceeds {cap} bytes")
+    if not form:
+        return {"record": body}, None
+    try:
+        return _AnswerForm().read(body, options.get(b"boundary", b"")), None
+    except _PartTooLarge as exc:
+        return {}, code_detail_response(413, "too_large", str(exc))
+    except FormParserError:
+        return {}, _refused(WorkspaceError("invalid_answer", "the body is not a multipart form"))
+    except ValueError as exc:
+        return {}, _refused(WorkspaceError("invalid_answer", str(exc)))
 
 
 async def _events(stream: Stream, capabilities: tuple[str, ...] = ()) -> AsyncIterator[dict[str, str]]:
@@ -251,17 +368,21 @@ def build_workspace_routes(capabilities: tuple[str, ...] = ()) -> list[Route]:
         if request.method != "POST":
             return _not_allowed("POST")
         rejection = request.query_params.get("reject")
-        body: bytes | None = None
+        parts: dict[str, bytes] = {}
         if rejection is None:
-            if not is_json_request(request):
-                return code_detail_response(415, "unsupported_media_type", "Content-Type must be application/json")
-            body = await read_capped_body(request, MAX_RECORD_BYTES)
-            if body is None:
-                return code_detail_response(413, "too_large", f"the body exceeds {MAX_RECORD_BYTES} bytes")
+            parts, problem = await _answer_parts(request)
+            if problem is not None:
+                return problem
         elif await read_capped_body(request, 0) != b"":
             return _refused(WorkspaceError("invalid_answer", "a rejection carries no body"))
         try:
-            get_hub().answer_record(request.path_params["window_id"], request.query_params.get("id"), body, rejection)
+            get_hub().answer_record(
+                request.path_params["window_id"],
+                request.query_params.get("id"),
+                parts.get("record"),
+                rejection,
+                parts.get("image"),
+            )
         except WorkspaceError as exc:
             return _refused(exc)
         return _no_content()

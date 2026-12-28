@@ -5,8 +5,9 @@ contract. The viewer and the react-trace pages are relative-URL builds: each
 entry page gets a ``<base href>`` naming the prefix a reverse proxy forwards in
 ``X-Forwarded-Prefix`` (:func:`safe_prefix`), and the host's stylesheets when
 ``CANOPY_HOST_STYLESHEETS`` is set (:func:`inject_host_links`).
-:func:`viewer_config` is the document the viewer reads first, and
-:class:`SummaryReader` relays DATA's health summary into it and into
+:func:`viewer_config` is the document the viewer reads first,
+:class:`ToolRecordsFile` reads what the tool pages' build says about records for
+it, and :class:`SummaryReader` relays DATA's health summary into it and into
 ``/health/summary`` in hare mode.
 """
 
@@ -15,11 +16,12 @@ import html
 import asyncio
 import hashlib
 import logging
-from typing import Any
+from typing import Any, Annotated, TypedDict
 from pathlib import Path
+from collections.abc import Mapping
 
 import httpx
-from pydantic import ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 from starlette.routing import Route
 from starlette.requests import Request
 from starlette.responses import Response, FileResponse, JSONResponse, PlainTextResponse
@@ -66,6 +68,8 @@ TOOL_PAGES: dict[str, tuple[str, str]] = {
     "correlation": (CORRELATION_PAGE, CORRELATION_PATH),
     "waveform": (WAVEFORM_PAGE, WAVEFORM_PATH),
 }
+# Written by the build of the tool pages, beside them.
+TOOL_RECORDS_FILE = "tool-records.json"
 # On the trace index: same-origin, unsandboxed iframe of the viewer.
 TRACE_CSP = (
     "script-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'none'; "
@@ -137,7 +141,51 @@ def inject_host_links(page_html: str, links: str) -> str:
     )
 
 
-def viewer_config(settings: Settings) -> dict[str, Any]:
+class ToolRecords(TypedDict):
+    """What one tool can do with records: it captures its view, and opens settings of these versions."""
+
+    settingsVersions: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)]
+
+
+_TOOL_RECORDS = TypeAdapter(dict[str, ToolRecords])
+
+
+class ToolRecordsFile:
+    """``tool-records.json`` of the installed tool pages: ``{"<tool id>": {"settingsVersions": [1]}}``.
+
+    The build lists only the tools that can capture their view into a record and
+    open one again. A build without the file lists none. A file that cannot be
+    read, or is not of this form throughout, counts as listing none and is logged
+    once per reason, until it is good or gone. Unknown fields of an entry are
+    dropped.
+    """
+
+    def __init__(self, trace_dist: Path | None):
+        self._path = trace_dist / TOOL_RECORDS_FILE if trace_dist else None
+        # Why the last reading failed; None while the file is good or missing.
+        self._reason: str | None = None
+
+    def read(self) -> dict[str, ToolRecords]:
+        """The entry of each listed tool, from the file as it is now. Never raises."""
+        records: dict[str, ToolRecords] = {}
+        reason = None
+        try:
+            if self._path is not None:
+                records = _TOOL_RECORDS.validate_json(self._path.read_bytes(), strict=True)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            reason = f"{type(exc).__name__}: {exc.strerror}"
+        except ValidationError as exc:
+            fault = exc.errors(include_url=False, include_input=False)[0]
+            reason = ": ".join([*map(str, fault["loc"]), fault["msg"]])
+        if reason is not None and reason != self._reason:
+            logger.warning("tool records: %s: %s (ignored)", self._path, reason)
+        self._reason = reason
+        return records
+
+
+def viewer_config(settings: Settings, tool_records: Mapping[str, ToolRecords] | None = None) -> dict[str, Any]:
     """The viewer's ``config.json``. It never carries a key: the viewer needs none.
 
     * ``confirmWrites`` (``CANOPY_CONFIRM_WRITES``): whether the viewer asks
@@ -150,7 +198,8 @@ def viewer_config(settings: Settings) -> dict[str, Any]:
       (plus ``annotates`` where the file gives it) in file order, omitted
       when there are none;
     * each tool of :func:`configured_tools` as ``{path, query}``, ``query``
-      being its default query;
+      being its default query, plus its entry of ``tool_records``
+      (:class:`ToolRecordsFile`) as ``records``, omitted when it has none;
     * ``colorScheme``: the flat scheme plus ``meta`` this server sees
       (:func:`canopy.core.color_scheme.get_color_scheme`), omitted when the
       flattener is unavailable.
@@ -175,6 +224,8 @@ def viewer_config(settings: Settings) -> dict[str, Any]:
         config["hostSections"] = [dict(section) for section in settings.host_sections]
     for tool in configured_tools(settings):
         config[tool] = {"path": TOOL_PAGES[tool][1], "query": _default_query(settings, tool)}
+        if tool_records and tool in tool_records:
+            config[tool]["records"] = tool_records[tool]
     flat = get_color_scheme().flat_json
     if flat is not None:
         config["colorScheme"] = flat
@@ -368,6 +419,7 @@ def build_routes(
         )
 
     reader = SummaryReader()
+    tool_records = ToolRecordsFile(settings.trace_dist)
     # path -> (stat key, sha256) of the non-screen draft files served, so an unchanged file is not re-read.
     file_revs: dict[Path, tuple[tuple[int, int, int], str]] = {}
 
@@ -397,7 +449,7 @@ def build_routes(
         return FileResponse(target, headers={"Cache-Control": ASSET_CACHE_CONTROL})
 
     async def config(request: Request) -> Response:
-        body = viewer_config(settings)
+        body = viewer_config(settings, tool_records.read())
         body.update(getattr(request.app.state, "viewer_config_fields", {}))
         if settings.pv_mode == "hare":
             body.update(backend_identity(await reader.read(request.app)))
