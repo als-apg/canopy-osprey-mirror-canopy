@@ -15,9 +15,15 @@ from fastapi.testclient import TestClient
 from canopy.main import app
 from tests.conftest import READ_HEADERS
 from canopy.core.errors import ErrorCode, BadRequest, ModuleUnavailable
-from canopy.vole.errors import HistoryUnavailable
+from canopy.vole.errors import PVNotBuffered, HistoryUnavailable
 from canopy.contracts.sample import AlarmSeverity
-from canopy.vole.buffer.ring import MAX_GAPS, BYTES_PER_SAMPLE, PerPVRing, StoredSample
+from canopy.vole.buffer.ring import (
+    MAX_GAPS,
+    BYTES_PER_SAMPLE,
+    Deferral,
+    PerPVRing,
+    StoredSample,
+)
 from canopy.contracts.formula import FormulaSpec
 from canopy.formula_engine.app import app as formula_engine_app
 from canopy.formula_engine.app import _fetch_window as fetch_window_of_the_deployment
@@ -980,6 +986,23 @@ async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period(
         await rig.live()
         await rig.read_to_now(PAST[0])
     assert rig.reads() == 0
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_a_channel_without_room_is_an_error_and_no_empty_curve(rig, live):
+    """Eviction dropped B's ring; a readout creates it again while the archive is read for A."""
+    rig.buffer.defer_provision("B", Deferral(NOW + MIN, "no_room"))
+    fetch = rig.archive.fetch_window
+
+    async def fetch_and_create(pv, *args, **kwargs):
+        await rig.buffer.seed("B", [], max_points=1)
+        return await fetch(pv, *args, **kwargs)
+
+    rig.source._fetch_window = fetch_and_create
+    period = (NOW - HOUR, NOW) if live else PAST
+    for pvs in (["B", "A"], ["A", "B"]) if live else (["B", "A"],):
+        with pytest.raises(PVNotBuffered):
+            await rig.source.read_aligned(pvs, *period, align="last", index="union", live=live)
 
 
 @pytest.mark.parametrize("seed", range(6))

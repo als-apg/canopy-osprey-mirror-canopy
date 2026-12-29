@@ -18,7 +18,7 @@ import numpy as np
 
 from canopy.core.clock import Clock
 from canopy.core.errors import ErrorCode, CanopyError
-from canopy.vole.errors import HistoryUnavailable
+from canopy.vole.errors import PVNotBuffered, HistoryUnavailable
 from canopy.contracts.sample import SEVERITY_ORDINAL, Sample, BinnedPoint, AlarmSeverity
 from canopy.vole.buffer.ring import ARCHIVE_LAG_NS, Period, Deferral, StoredSample
 from canopy.contracts.formula import IndexMode, AlignmentMode
@@ -357,7 +357,10 @@ class VoleDataSource:
                 refused = deferral.reason == "refused" and end_ns - t0_ns >= deferral.span_ns
                 if to_present and (deferral.reason == "failed" or refused):
                     raise HistoryUnavailable(deferral.detail, refusal=deferral.refusal)
-                if deferral.reason == "not_archived" or (no_room and (live or history_id is None)):
+                if no_room and (history_id is None or (live and not buffer.ring_count(canonical))):
+                    # Not left to the join: a new, empty ring would pass there for a PV without values.
+                    raise PVNotBuffered(f"No room to buffer {pv}", pvs=[canonical])
+                if deferral.reason == "not_archived" or (no_room and live):
                     return None
 
             keep = (
