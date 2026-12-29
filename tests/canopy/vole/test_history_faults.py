@@ -1035,6 +1035,24 @@ async def test_live_samples_trimmed_during_the_read_leave_no_hole():
     assert await rig.read(NOW - HOUR, now) == expected(NOW - HOUR, now)
 
 
+@pytest.mark.parametrize("has_ring", [False, True])
+async def test_a_ring_dropped_during_the_read_is_not_filled(rig, has_ring):
+    """Its live feed is gone with it: a filled ring would stand still and count as fed."""
+
+    async def drop():
+        rig.subscribed.clear()
+        await rig.buffer.drop("P")
+
+    if has_ring:
+        await rig.live()
+    _while_read(rig, drop)
+    with pytest.raises(PVNotBuffered):
+        await rig.read_to_now(NOW - HOUR)
+    assert not rig.buffer.is_provisioned("P")
+    await rig.read_to_now(NOW - HOUR)
+    assert rig.subscribed == ["P"]
+
+
 async def test_a_live_sample_that_evicts_its_own_channel_is_not_kept():
     """Its subscription is released: a new ring with only this sample would count as fed from then on."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 30)

@@ -361,7 +361,10 @@ class VoleDataSource:
                 if no_room and (history_id is None or (live and not buffer.ring_count(canonical))):
                     # Not left to the join: a new, empty ring would pass there for a PV without values.
                     raise PVNotBuffered(f"No room to buffer {pv}", pvs=[canonical])
-                if deferral.reason == "not_archived" or (no_room and live):
+                if deferral.reason == "not_archived":
+                    self._require_a_sample(canonical)
+                    return None
+                if no_room and live:
                     return None
 
             keep = (
@@ -380,9 +383,10 @@ class VoleDataSource:
             if keep:
                 # The ring and its live feed come before the read: the ring then has what arrives while the
                 # archive answers. Shielded: a ring that a cancelled request leaves behind counts on the feed.
-                if buffer.ring_max_points(canonical) is not None:
-                    buffer.ensure_capacity(canonical, buffer.max_points)
+                buffer.ensure_capacity(canonical, buffer.max_points)
+                buffer.touch(canonical, now)
                 buffer.expect_history(canonical)
+                history_id = buffer.history_id(canonical)
                 if not buffer.is_provisioned(canonical):
                     await asyncio.shield(self._subscribe([pv]))
                     if parts[-1][1] == now:
@@ -390,20 +394,26 @@ class VoleDataSource:
                         parts[-1] = (parts[-1][0], now)
             read = await self._fetch(pv, parts, now, start_ns=t0_ns, span_ns=end_ns - t0_ns if to_present else None)
             if read is None:
+                self._require_a_sample(canonical)
                 return None
             samples, parts = read
             # A sample before the period counts only when nothing between the two is missing.
             if before is not None and (holds or parts[0][0] <= before.ts_ns):
                 held.append(before)
 
-            # The ring's history can only have been trimmed during the read, or lost with the ring.
-            # When it was trimmed, what is older than its oldest sample would not join on.
+            # During the read the ring can have been dropped, and its live feed with it: nothing is stored
+            # then. Or it was trimmed: what is older than its oldest sample would not join on.
             kept = buffer.not_trimmed(canonical, parts)
-            if keep and kept and history_id in (None, buffer.history_id(canonical)):
+            if keep and kept and history_id == buffer.history_id(canonical):
                 buffer.forget_apart(canonical, kept)
                 if await self._store(pv, [s for s in samples if s.ts_ns >= kept[0][0]], now, grow=True):
                     buffer.mark_read(canonical, kept, now_ns=now, to_present=to_present)
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
+
+    def _require_a_sample(self, pv: str) -> None:
+        """A PV that is not archived is answered from its ring alone: an error while that is empty."""
+        if not self._buffer.ring_count(pv):
+            raise PVNotBuffered(f"{pv} is not archived, and no live sample has arrived yet", pvs=[pv])
 
     async def _fetch(
         self, pv: str, parts: list[Period], now_ns: int, *, start_ns: int | None = None, span_ns: int | None = None
