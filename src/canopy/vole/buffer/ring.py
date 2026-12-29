@@ -405,7 +405,10 @@ class PerPVRing:
             parts.append((t0_ns, end))
         else:
             parts.append((t0_ns, min(end, loaded.from_ns - 1)))
-            if not joined:
+            # The time between a load and a feed that began after it is read a minute after the load. A formula
+            # that follows now waits for that: the archive may not have all of it yet, and it asks once only.
+            too_soon = capacity is not None and fed and now_ns < loaded.to_ns + 2 * ARCHIVE_LAG_NS
+            if not joined and not too_soon:
                 parts.append((max(t0_ns, loaded.to_ns + 1), end))
         rested = capacity is None or now_ns - self._gaps_read_at_ns >= ARCHIVE_LAG_NS
         parts += self._missing_in_gaps(t0_ns, t1_ns, to_present=to_present, newest_too=rested)
@@ -476,8 +479,8 @@ class PerPVRing:
         from_ns, self._gap_from_ns = self._gap_from_ns, None
         if not self._samples or self._samples[-1].source != "live":
             loaded = self._loaded
-            # A feed that begins long after the archive was read did not deliver what is between the two.
-            late = loaded is not None and sample.after_connect and sample.ts_ns > loaded.to_ns + 2 * ARCHIVE_LAG_NS
+            # A feed that begins after the archive was read did not deliver what is between the two.
+            late = loaded is not None and sample.after_connect and sample.ts_ns > loaded.to_ns + ARCHIVE_LAG_NS
             if loaded is not None and (from_ns is not None or late):
                 self._loaded = loaded._replace(joins_live=False)
             return

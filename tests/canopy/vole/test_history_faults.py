@@ -293,6 +293,7 @@ class TestALostConnection:
     async def test_is_read_once_by_a_live_formula(self, rig):
         await rig.read_to_now(NOW - HOUR)
         await rig.live(seconds=100)
+        await rig.read_to_now(NOW - HOUR)  # what the archive may not have had when it was loaded
         await self._outage(rig)
         rig.reads()
         for _ in range(60):
@@ -303,6 +304,7 @@ class TestALostConnection:
     async def test_is_read_once_when_the_page_follows_now_with_a_fixed_end(self, rig):
         await rig.read(NOW - HOUR, NOW)
         await rig.live(seconds=100)
+        await rig.read(NOW - HOUR, rig.clock.now_ns())  # what the archive may not have had when it was loaded
         await self._outage(rig)
         rig.reads()
         for _ in range(60):
@@ -646,7 +648,10 @@ class TestAChannelThatRarelyChanges:
         assert await rig.read(*PAST, "SP") == []
 
     async def test_in_a_live_formula_is_read_once(self, rig):
-        """Its value stays the start of the window while the window moves on."""
+        """Its value stays the start of the window while the window moves on.
+
+        The other channel is read a second time, a minute after its load: its feed began after that.
+        """
         change = NOW - 50 * HOUR
         rig.archive.changes["SP"] = [change]
         for _ in range(60):
@@ -657,7 +662,7 @@ class TestAChannelThatRarelyChanges:
             assert window.ts_ns.tolist() == expected(now - HOUR, now)
             assert window.arrays["SP"].tolist() == [value_at(change)] * len(window.ts_ns)
             await rig.live("RB")
-        assert sorted(pv for pv, *_ in rig.archive.reads) == ["RB", "SP"]
+        assert sorted(pv for pv, *_ in rig.archive.reads) == ["RB", "RB", "SP"]
 
     async def test_after_a_period_in_the_past(self, rig):
         """The later period begins with the value the archive has, whichever period was loaded first."""

@@ -3,6 +3,7 @@
 The archive holds one sample every ten seconds, so a complete answer is known
 exactly. Each test also counts the archive reads: a period in the past is read
 for that request only, and a live formula does not read again on every update.
+A channel whose live feed began after its load is read once more, a minute later.
 """
 
 from __future__ import annotations
@@ -38,6 +39,9 @@ def rig():
 
 # A period in the past, as a fixed time range asks for it.
 FIRST = (NOW - 5 * HOUR, NOW - 4 * HOUR)
+
+# Read a minute after a load at NOW: from what the archive was sure to have then to the first live sample.
+LAST_MINUTE = ("P", NOW - MIN + 1, NOW + STEP - 1)
 
 
 class TestASecondPeriod:
@@ -265,16 +269,45 @@ class TestRequestsAtTheSameTime:
 
 
 class TestLiveUpdates:
-    async def _updates(self, rig: Rig, t0_ns: int) -> None:
-        """Twenty updates of a live formula: each one whole, none of them an archive read."""
+    async def _updates(self, rig: Rig, t0_ns: int, reads: list | None = None) -> None:
+        """Twenty updates of a live formula: each one whole, and no archive reads but ``reads``."""
         rig.archive.reads.clear()
         for _ in range(20):
             await rig.live()
             assert await rig.read_to_now(t0_ns) == expected(t0_ns, rig.clock.now_ns())
-        assert rig.archive.reads == []
+        assert rig.archive.reads == (reads or [])
 
-    async def test_read_the_archive_once(self, rig):
+    async def test_read_the_archive_once_and_the_last_minute_again(self, rig):
+        """The feed begins after the archive was read. A minute later the time between the two is read, once."""
         assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, NOW)
+        await self._updates(rig, NOW - HOUR, [LAST_MINUTE])
+        await self._updates(rig, NOW - HOUR)
+
+    @pytest.mark.parametrize("connects_after_s, lag_s", [(0, 0), (0, 15), (10, 15), (30, 0), (30, 15), (50, 0)])
+    async def test_lack_nothing_from_before_the_feed_began(self, connects_after_s, lag_s):
+        """A slow connection, an archive that is behind, or both. The samples between the two are there a minute later."""
+        rig = Rig(lag_ns=lag_s * S)
+        t0 = NOW - HOUR
+        await rig.read_to_now(t0)
+        rig.clock.advance(connects_after_s * S)
+        first = rig.clock.now_ns() + STEP
+        reads = []
+        for _ in range(60):
+            await rig.live()
+            now = rig.clock.now_ns()
+            curve = await rig.read_to_now(t0)
+            reads.append(rig.reads())
+            if now >= NOW + MIN:
+                assert curve == expected(t0, now)
+            else:
+                assert curve == [ts for ts in expected(t0, now) if ts <= NOW - lag_s * S or ts >= first]
+        assert sum(reads) == 2  # the load, and one more however many updates follow
+        assert await rig.read(t0, now) == expected(t0, now)
+        assert rig.reads() == 0
+
+    async def test_of_a_channel_that_was_fed_before_the_load_read_once(self, rig):
+        await rig.live(seconds=120)
+        await rig.read_to_now(NOW - HOUR)
         await self._updates(rig, NOW - HOUR)
 
     @pytest.mark.parametrize("hours", [2, 4.5, 6], ids=["after it", "from inside it", "from before it"])
@@ -290,7 +323,7 @@ class TestLiveUpdates:
         await rig.live(seconds=600)
         rig.archive.reads.clear()
         assert await rig.read_to_now(NOW - 3 * HOUR) == expected(NOW - 3 * HOUR, rig.clock.now_ns())
-        assert rig.archive.reads == [("P", NOW - 3 * HOUR, NOW - HOUR - STEP - 1)]
+        assert rig.archive.reads == [("P", NOW - 3 * HOUR, NOW - HOUR - STEP - 1), LAST_MINUTE]
         await self._updates(rig, NOW - 3 * HOUR)
         await self._updates(rig, NOW - HOUR)
 
@@ -336,6 +369,7 @@ class TestMemory:
             await rig.live()
 
     async def test_a_live_formula_on_a_full_ring_does_not_read_on_every_update(self):
+        """But for the second read a minute after the load, because the feed began later."""
         rig = Rig(max_points=100)
         await rig.read_to_now(NOW - 15 * MIN)
         rig.archive.reads.clear()
@@ -343,7 +377,7 @@ class TestMemory:
             await rig.live()
             ts = await rig.read_to_now(NOW - 15 * MIN)
             assert ts == expected(NOW - 15 * MIN, rig.clock.now_ns())[-100:]
-        assert rig.archive.reads == []
+        assert rig.archive.reads == [LAST_MINUTE]
 
     async def test_a_live_formula_that_begins_too_early_for_the_ring_reads_once(self):
         rig = Rig(max_points=100)
@@ -355,7 +389,7 @@ class TestMemory:
         for _ in range(20):
             await rig.live()
             assert len(await rig.read_to_now(t0)) == 100
-        assert rig.archive.reads == []
+        assert rig.archive.reads == [LAST_MINUTE]  # the feed began after the load
 
     async def test_a_live_formula_on_a_ring_filled_by_a_period_in_the_past(self, monkeypatch):
         """Mole thins to ``max_points``, so one long period fills the ring; a live sample lands during each read."""
