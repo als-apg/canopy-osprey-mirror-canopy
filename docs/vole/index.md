@@ -31,7 +31,7 @@ When the Formula Engine evaluates a formula referencing a PV that Vole doesn't h
 This happens transparently on first access. A later evaluation is answered from the in-memory buffer as far as the buffer holds its period. The rest is read from Mole:
 
 - **A period in the past** is read for that evaluation only. The buffer does not keep it, so it takes no memory from other PVs.
-- **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update.
+- **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update. If the first live value arrives after that read, the time between the two is read as well, once, a minute after the first read. Until then the curve lacks it.
 
 A live formula (`t1Ns` = 0) reaches back no further than the PV's ring does (`max_points` samples). A request with a fixed end is answered for its whole period.
 
@@ -41,9 +41,10 @@ A period "ends now" when it ends less than 60 s before the server's time. A clie
 
 - **Mole cannot be read** — the evaluation fails with `archiver_unavailable` (503), also when the buffer holds a part of the period. A period in the past is read again on the next request. For a period that ends now Mole is asked again after 60 s, or as soon as another read of the PV succeeds. If the archive refuses the request, for example because the period has too many samples, the evaluation fails with the status and code of that refusal: a shorter period may work. A PV that is not archived is no failure: its live samples are all there is.
 - **The PV's connection was lost** — the buffer does not count the outage as complete. The next evaluation over it reads that part from Mole, a live formula once. While the connection is still down, a period that ends now is read about once a minute, so its end can be up to two minutes old.
+- **Mole receives samples late** — what reaches Mole after a formula has read that time is missing from the live formula, and from periods that end less than a minute ago. Periods that end earlier have it.
 - **There is no room for the PV's history** — the memory limit dropped its buffer. The evaluation fails with `pv_not_buffered` (404), and Vole tries again after 60 s.
 - **The PV did not change in the period** — the value that holds at `t0Ns` is the last one before it, from the buffer or from Mole. If every input has one, the result begins with a point at `t0Ns`. If Mole has no earlier value, the curve begins at the first sample. It also does when `t0Ns` lies in an outage that has not been read.
-- **The PV's time stamp was never set** — a record that was not processed since its IOC started, for example after a restart, reports its value with a stamp of 1990. Vole stores such a value at the time it received it. Scalar and table formulas then show that time too. For the time before, Mole is read.
+- **The PV's time stamp was never set** — a record that was not processed since its IOC started, for example after a restart, reports its value with a stamp of 1990. Vole stores such a value at the time it received it. Scalar and table formulas then show that time too. For the time before, Mole is read: up to the receipt a curve shows Mole's last value, also when the IOC restarted earlier. If the PV is not archived, its value before the receipt is unknown, so older table rows have none.
 
 ## Data lifecycle
 
