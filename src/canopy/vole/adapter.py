@@ -383,6 +383,8 @@ class VoleDataSource:
             if keep:
                 # The ring and its live feed come before the read: the ring then has what arrives while the
                 # archive answers. Shielded: a ring that a cancelled request leaves behind counts on the feed.
+                # A size-1 (``subscribe_latest``) or settle-depth (table) ring is grown, or retention would trim
+                # the history straight back out.
                 buffer.ensure_capacity(canonical, buffer.max_points)
                 buffer.touch(canonical, now)
                 buffer.expect_history(canonical, now_ns=now if to_present else None)
@@ -470,14 +472,10 @@ class VoleDataSource:
     async def _store(self, pv: str, samples: list[Sample], now_ns: int, *, grow: bool = False) -> bool:
         """Seed ``pv``'s ring; False when memory pressure cut or dropped it.
 
-        ``grow`` (history reads) first grows the ring to ``max_points``: seeding into
-        a size-1 (``subscribe_latest``) or settle-depth (table) ring would let
-        retention trim the history straight back out.
+        ``grow`` (history reads): the ring was grown to ``max_points`` before the read.
         """
         canonical = strip_protocol_prefix(pv)
         max_points = self._buffer.max_points if grow else None
-        if grow:
-            self._buffer.ensure_capacity(canonical, max_points)
         stored = await self._buffer.seed(canonical, samples, max_points=max_points)
         size = self._buffer.ring_max_points(canonical)
         if size is None or (grow and size < self._buffer.max_points):
