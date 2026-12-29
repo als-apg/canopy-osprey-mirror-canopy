@@ -121,11 +121,15 @@ class HareIngestService:
         return [pv for pv in pvs if pv in self._subscribed_pvs]
 
     async def unsubscribe(self, pvs: list[str]) -> None:
-        """Unsubscribe Vole from live updates for these PVs."""
+        """Unsubscribe Vole from live updates for these PVs.
+
+        They are forgotten before the broker is awaited, so that a ``subscribe`` meanwhile
+        subscribes them anew. No lock: the broker sends cached values within its
+        ``subscribe``, and storing one can evict a ring, which ends up here.
+        """
         to_unsub = [pv for pv in pvs if pv in self._subscribed_pvs]
         if not to_unsub:
             return
-        await self._broker.unsubscribe(self.CLIENT_ID, to_unsub)
         self._subscribed_pvs -= set(to_unsub)
         for pv in to_unsub:
             name = strip_protocol_prefix(pv)
@@ -138,6 +142,7 @@ class HareIngestService:
             self._by_canonical.pop(name, None)
             self._seen.discard(name)
             self._disconnected.discard(name)
+        await self._broker.unsubscribe(self.CLIENT_ID, to_unsub)
         logger.debug("Vole unsubscribed from %d PVs", len(to_unsub))
 
     async def unsubscribe_canonical(self, names: list[str]) -> None:
