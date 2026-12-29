@@ -353,8 +353,9 @@ class VoleDataSource:
             history_id = buffer.history_id(canonical)
             no_room = deferral is not None and deferral.reason == "no_room"
             if deferral is not None:
-                # Another try with a shorter period may not be refused.
-                refused = deferral.reason == "refused" and end_ns - t0_ns >= deferral.span_ns
+                # Another try with a shorter period may not be refused. The length of a period
+                # that ends now varies a little from one update to the next.
+                refused = deferral.reason == "refused" and end_ns - t0_ns >= deferral.span_ns - ARCHIVE_LAG_NS
                 if to_present and (deferral.reason == "failed" or refused):
                     raise HistoryUnavailable(deferral.detail, refusal=deferral.refusal)
                 if no_room and (history_id is None or (live and not buffer.ring_count(canonical))):

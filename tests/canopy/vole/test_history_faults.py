@@ -186,6 +186,10 @@ class TestAFailedRead:
                 await rig.read_to_now(rig.clock.now_ns() - 5 * HOUR)
             assert raised.value.status_code == 400
         assert rig.reads() == 1
+        for late_ns in range(1_000_000, 9_000_000, 1_000_000):  # the engine took its present time earlier
+            with pytest.raises(HistoryUnavailable):
+                await rig.read_to_now(rig.clock.now_ns() - 5 * HOUR + late_ns)
+        assert rig.reads() == 0
 
     async def test_that_nobody_foresaw_is_an_error_as_well(self, rig):
         async def broken(pv, *args, **kwargs):
