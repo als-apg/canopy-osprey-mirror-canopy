@@ -41,7 +41,7 @@ A period "ends now" when it ends less than 60 s before the server's time. A clie
 
 - **Mole cannot be read** — the evaluation fails with `archiver_unavailable` (503), also when the buffer holds a part of the period. A period in the past is read again on the next request. For a period that ends now Mole is asked again after 60 s, or as soon as another read of the PV succeeds. A PV that is not archived is no failure: its live samples are all there is.
 - **The PV's connection was lost** — the buffer does not count the outage as complete. The next evaluation over it reads that part from Mole, a live formula once. While the connection is still down, a period that ends now is read about once a minute, so its end can be up to two minutes old.
-- **The PV did not change in the period** — the value that holds at `t0Ns` is the last one before it, from the buffer or from Mole. If every input has one, the result begins with a point at `t0Ns`. If Mole has no earlier value, the curve begins at the first sample.
+- **The PV did not change in the period** — the value that holds at `t0Ns` is the last one before it, from the buffer or from Mole. If every input has one, the result begins with a point at `t0Ns`. If Mole has no earlier value, the curve begins at the first sample. It also does when `t0Ns` lies in an outage that has not been read.
 - **The PV's time stamp was never set** — a record that was not processed since its IOC started reports its value with a stamp of 1990. In a period that value counts from the moment Vole received it, and Mole is read for the time before. This holds when it is the first value in the buffer; after other samples it is rejected as out of order.
 
 ## Data lifecycle

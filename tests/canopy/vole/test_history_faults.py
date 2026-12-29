@@ -16,7 +16,8 @@ from canopy.main import app
 from tests.conftest import READ_HEADERS
 from canopy.core.errors import ErrorCode, ModuleUnavailable
 from canopy.vole.errors import HistoryUnavailable
-from canopy.vole.buffer.ring import MAX_GAPS, BYTES_PER_SAMPLE
+from canopy.contracts.sample import AlarmSeverity
+from canopy.vole.buffer.ring import MAX_GAPS, BYTES_PER_SAMPLE, PerPVRing, StoredSample
 from canopy.contracts.formula import FormulaSpec
 from canopy.formula_engine.app import app as formula_engine_app
 from canopy.formula_engine.app import _fetch_window as fetch_window_of_the_deployment
@@ -615,6 +616,79 @@ class TestAChannelThatRarelyChanges:
     async def test_in_an_archive_that_cannot_look_back(self, rig):
         _cannot_look_back(rig)
         assert await rig.read(*PAST) == expected(*PAST)
+
+
+class TestTheValueAtTheStart:
+    """The value that held at the start of the period, or none: never one from before a gap nobody has read."""
+
+    async def _start(self, rig: Rig, t0: int, *, live: bool = True) -> float | None:
+        now = rig.clock.now_ns()
+        window = await rig.source.read_aligned(["P"], t0, now, align="last", index="union", live=live)
+        return window.arrays["P"][0] if window.ts_ns.tolist()[:1] == [t0] else None
+
+    async def test_in_a_gap_that_a_live_formula_reads_later(self, rig):
+        """Two outages within a minute: the second is read when the minute is over."""
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=60)
+        await rig.disconnect()
+        rig.clock.advance(20 * S)
+        await rig.live()
+        await rig.read_to_now(NOW - HOUR)
+        await rig.disconnect()
+        rig.clock.advance(35 * S)
+        await rig.live()
+        t0 = rig.clock.now_ns() - 15 * S
+        rig.reads()
+        assert await self._start(rig, t0) is None
+        assert rig.reads() == 0
+        rig.clock.advance(MIN)
+        assert await self._start(rig, t0) == value_at(t0)
+        assert rig.reads() == 1
+
+    async def test_in_a_gap_the_archive_knows_less_about_than_the_live_feed(self, rig):
+        """The archive stored fewer changes: the last live sample before the gap is newer than its last one."""
+        rig.archive.changes["P"] = [NOW - 50 * HOUR]
+        await rig.live(seconds=60)
+        last = rig.clock.now_ns()
+        await rig.disconnect()
+        rig.clock.advance(30 * MIN)
+        await rig.live()
+        for live in (False, True, True):
+            assert await self._start(rig, last + 20 * MIN, live=live) == value_at(last)
+
+    @pytest.mark.parametrize("archived", [True, False])
+    async def test_without_an_answer_it_is_the_live_one_until_the_connection_was_lost(self, rig, archived):
+        """The archive cannot look back, or has nothing of the channel."""
+        if archived:
+            rig.archive.changes["P"] = []
+            _cannot_look_back(rig)
+        else:
+
+            async def not_archived(pv, *args, **kwargs):
+                raise PVNotFoundInArchiver("no archive")
+
+            rig.source._fetch_window = not_archived
+        await rig.live()
+        last = rig.clock.now_ns()
+        rig.clock.advance(20 * MIN)
+        lost = rig.clock.now_ns()
+        await rig.disconnect()
+        rig.clock.advance(20 * MIN)
+        for _ in range(2):  # while it is down, and after
+            assert await self._start(rig, lost - MIN) == value_at(last)
+            assert await self._start(rig, lost + MIN) is None
+            await rig.live()
+
+    async def test_after_a_subscription_that_ended_nothing_says_how_long_it_held(self, rig):
+        """No outage was noted: the channel was not subscribed for a while, and lost its connection later."""
+        ring = PerPVRing(max_points=100)
+        no_alarm = AlarmSeverity.NO_ALARM
+        ring.append(StoredSample(NOW, 1.0, no_alarm, "live", NOW, True), NOW)
+        ring.append(StoredSample(NOW + HOUR, 2.0, no_alarm, "live", NOW + HOUR, True), NOW + HOUR)
+        ring.open_outage(NOW + 2 * HOUR)
+        assert ring.value_before(NOW + MIN) is None
+        assert ring.value_before(NOW + 90 * MIN).value == 2.0
+        assert ring.value_before(NOW + 3 * HOUR) is None
 
 
 class TestAClockThatWasNotSet:

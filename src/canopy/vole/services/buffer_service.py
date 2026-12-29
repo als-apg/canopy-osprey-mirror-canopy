@@ -189,6 +189,10 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.sample_before(ts_ns) if ring is not None else None
 
+    def value_before(self, pv: str, ts_ns: int) -> StoredSample | None:
+        ring = self._store.get(pv)
+        return ring.value_before(ts_ns) if ring is not None else None
+
     def archive_samples(self, samples: list[Sample]) -> list[StoredSample]:
         """Archive samples as a ring stores them, sorted by time."""
         return sorted(
@@ -346,6 +350,7 @@ class BufferService:
 
         ``from_start`` begins the index at ``t0_ns`` when every PV has a value
         there, so that a PV that last changed before the window is not left out.
+        A value from before a gap nobody has read is none.
         """
         archived = archived or {}
         missing = [pv for pv in pvs if not self._store.contains(pv)]
@@ -366,7 +371,7 @@ class BufferService:
                 ring.touch(now)
                 sliced[pv] = ring.slice(t0_ns, t1_ns)
                 if pv not in archived:
-                    pre_window_samples[pv] = ring.sample_before(t0_ns)
+                    pre_window_samples[pv] = ring.value_before(t0_ns) if from_start else ring.sample_before(t0_ns)
                     continue
                 start = bisect.bisect_left(archived[pv], t0_ns, key=lambda s: s.ts_ns)
                 stop = bisect.bisect_right(archived[pv], t1_ns, key=lambda s: s.ts_ns)

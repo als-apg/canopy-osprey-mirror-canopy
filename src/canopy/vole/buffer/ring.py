@@ -301,6 +301,23 @@ class PerPVRing:
                 before = beside[idx - 1]
         return before
 
+    def value_before(self, ts_ns: int) -> StoredSample | None:
+        """The sample whose value holds at ``ts_ns``; None when that is not known.
+
+        In a gap that was not read, the last live value is known until the
+        connection was lost, and nothing after that.
+        """
+        before = self.sample_before(ts_ns)
+        if before is None:
+            return None
+        unread = [(g.from_ns, g.to_ns) for g in self._gaps if g.read_from_ns > max(g.from_ns, before.ts_ns + 1)]
+        if self._gap_from_ns is not None:
+            unread.append((self._gap_from_ns, sys.maxsize))
+        if not unread or unread[0][0] >= ts_ns:
+            return before
+        lost_ns = [start for start, _ in self.outages if before.recv_ns <= start <= unread[0][1]]
+        return before if before.source == "live" and lost_ns and ts_ns <= lost_ns[0] else None
+
     def last_at_or_before(self, ts_ns: int) -> StoredSample | None:
         """Return the last sample with ts_ns <= given ts."""
         if not self._samples:

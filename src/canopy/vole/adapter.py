@@ -327,7 +327,7 @@ class VoleDataSource:
 
     def _held(self, pv: str, t0_ns: int, t1_ns: int) -> list[StoredSample]:
         """What ``pv``'s ring holds for a period, from the value that holds at its start on."""
-        before = self._buffer.sample_before(pv, t0_ns)
+        before = self._buffer.value_before(pv, t0_ns)
         held = self._buffer.held_samples(pv, t0_ns, t1_ns)
         return held if before is None else [before, *held]
 
@@ -378,17 +378,20 @@ class VoleDataSource:
             if keep and not buffer.is_provisioned(canonical):
                 to_subscribe.append(pv)
 
-            # Copied before the read: the ring may be trimmed meanwhile. A sample
-            # before the period counts only when nothing between the two is missing.
+            # Copied before the read: the ring may be trimmed meanwhile.
             held = buffer.held_samples(canonical, t0_ns, end_ns)
-            before = buffer.sample_before(canonical, t0_ns) if parts[0][0] > t0_ns else None
-            if before is not None:
-                held.insert(0, before)
+            before = buffer.sample_before(canonical, t0_ns)
+            holds = before is not None and (
+                (parts[0][0] > t0_ns or before.source == "live") and buffer.value_before(canonical, t0_ns) is not None
+            )
 
             read = await self._fetch(pv, parts, now, start_ns=t0_ns)
             if read is None:
                 return None
             samples, parts = read
+            # A sample before the period counts only when nothing between the two is missing.
+            if before is not None and (holds or parts[0][0] <= before.ts_ns):
+                held.append(before)
 
             # The ring's history can only have been trimmed during the read, or lost
             # with the ring. Trimmed is fine: the loaded period is taken as it is now.
