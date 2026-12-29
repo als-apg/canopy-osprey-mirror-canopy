@@ -213,6 +213,25 @@ class TestRequestsAtTheSameTime:
         rig.source._fetch_window = fetch
         assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
 
+    async def test_a_request_that_is_cancelled_leaves_its_rings_subscribed(self, rig):
+        """A was loaded up to now, and B was being read when the request ended."""
+        fetch = rig.archive.fetch_window
+
+        async def b_never(pv, *args, **kwargs):
+            if pv == "B":
+                await asyncio.Event().wait()
+            return await fetch(pv, *args, **kwargs)
+
+        rig.source._fetch_window = b_never
+        both = asyncio.create_task(
+            rig.source.read_aligned(["A", "B"], NOW - HOUR, NOW, align="last", index="union", live=True)
+        )
+        await asyncio.sleep(0.01)
+        both.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await both
+        assert rig.subscribed == ["A", "B"]
+
     async def test_random_requests_are_all_whole(self):
         """Live formulas, widened ones and fixed periods on three channels, many at once, with live samples between."""
         rng = random.Random(7)

@@ -144,22 +144,20 @@ class VoleDataSource:
             held = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
             reading = held is not None
             archived = held or {}
-            failed: HistoryUnavailable | None = None
-            for pv in dict.fromkeys(pvs):
-                try:
+            try:
+                for pv in dict.fromkeys(pvs):
                     samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
-                except HistoryUnavailable as exc:
-                    failed = exc
-                    break
-                name = strip_protocol_prefix(pv)
-                if samples is not None:
-                    archived[name] = samples
-                elif reading and name not in archived:
-                    # Another request loaded it meanwhile, and the next one can replace that.
-                    archived[name] = self._held(name, t0_ns, t1_ns)
-            await self._subscribe(to_subscribe)
-            if failed is not None:
-                raise failed
+                    name = strip_protocol_prefix(pv)
+                    if samples is not None:
+                        archived[name] = samples
+                    elif reading and name not in archived:
+                        # Another request loaded it meanwhile, and the next one can replace that.
+                        archived[name] = self._held(name, t0_ns, t1_ns)
+            finally:
+                # Also when a read failed or the request was cancelled: a ring that was
+                # loaded counts on its live samples from then on.
+                if to_subscribe:
+                    await asyncio.shield(self._subscribe(to_subscribe))
         result = await self._buffer.read_aligned(
             canonical,
             t0_ns,
