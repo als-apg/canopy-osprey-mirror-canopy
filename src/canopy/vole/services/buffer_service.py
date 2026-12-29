@@ -94,7 +94,7 @@ class BufferService:
         """Bulk insert historical samples; returns count actually stored."""
         ring = self._store.get_or_create(pv, max_points=max_points)
         if not samples:
-            return 0
+            return ring.seed([], self._clock.now_ns())
         if max_points is not None:
             ring.update_ceilings(max_points=max_points)
 

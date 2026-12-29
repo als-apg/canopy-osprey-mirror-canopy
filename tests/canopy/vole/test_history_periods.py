@@ -172,6 +172,31 @@ class TestRequestsAtTheSameTime:
         for pv in order:
             assert window.arrays[pv].tolist() == [value_at(ts) for ts in expected(*FIRST)]
 
+    async def test_a_ring_loaded_meanwhile_and_replaced_again(self, rig):
+        """Nothing holds A when the formula begins, another request loads it, and a live formula drops it."""
+        go_on = {"A": asyncio.Event(), "B": asyncio.Event()}
+        fetch = rig.archive.fetch_window
+
+        async def slow(pv, t0_ns, t1_ns, **kwargs):
+            samples = await fetch(pv, t0_ns, t1_ns, **kwargs)
+            if t1_ns <= FIRST[1]:
+                await go_on[pv].wait()
+            return samples
+
+        rig.source._fetch_window = slow
+        alone = asyncio.create_task(rig.read(*FIRST, "A"))
+        await asyncio.sleep(0.01)
+        both = asyncio.create_task(rig.source.read_aligned(["A", "B"], *FIRST, align="last", index="union"))
+        await asyncio.sleep(0.01)
+        go_on["A"].set()
+        assert await alone == expected(*FIRST)
+        await asyncio.sleep(0.01)  # `both` found A loaded and reads B
+        await rig.read_to_now(NOW - HOUR, "A")
+        go_on["B"].set()
+        window = await both
+        for pv in ("A", "B"):
+            assert window.arrays[pv].tolist() == [value_at(ts) for ts in expected(*FIRST)]
+
     async def test_a_ring_dropped_during_a_first_read_is_not_said_to_hold_it(self, rig):
         """The ring that replaces it is loaded by the next request."""
         await rig.live(seconds=600)

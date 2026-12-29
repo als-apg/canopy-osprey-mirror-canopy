@@ -55,6 +55,17 @@ def service_of(rig: Rig) -> FormulaService:
     return FormulaService(rig.source, Parser(), FormulaEngineConfig())
 
 
+def _cannot_look_back(rig: Rig) -> None:
+    fetch = rig.source._fetch_window
+
+    async def window_only(pv, *args, include_last_before=False, **kwargs):
+        if include_last_before:
+            raise LastBeforeNotSupported("polled")
+        return await fetch(pv, *args, **kwargs)
+
+    rig.source._fetch_window = window_only
+
+
 class TestAFailedRead:
     async def test_of_a_period_in_the_past_is_an_error_and_each_new_try_reads_again(self, rig):
         await rig.read(*PAST)
@@ -406,6 +417,41 @@ class TestALostConnection:
         await rig.live(seconds=100)
         assert await rig.read(NOW - MIN, rig.clock.now_ns()) == expected(NOW - MIN, rig.clock.now_ns())
 
+    @pytest.mark.parametrize("skew_ns", [0, 120, -120])
+    async def test_of_a_channel_that_last_changed_long_before_is_read_once(self, rig, skew_ns):
+        """The archive's last sample before the window is older than the first live one, or a little off it."""
+        old = NOW - 50 * HOUR
+        rig.archive.changes["SP"] = [old]
+        await rig.send("SP", old + skew_ns, frame="initial")
+        await rig.live("RB", seconds=60)
+        await rig.disconnect("SP")
+        rig.clock.advance(2 * MIN)
+        restart = rig.clock.now_ns()
+        rig.archive.changes["SP"].append(restart)
+        await rig.send("SP", restart + skew_ns)
+        for _ in range(60):
+            await rig.live("RB")
+            now = rig.clock.now_ns()
+            window = await rig.source.read_aligned(
+                ["RB", "SP"], now - HOUR, now, align="last", index="union", live=True
+            )
+            values = window.arrays["SP"].tolist()
+            assert values[0] in (value_at(old), value_at(old + skew_ns))
+            assert values[-1] in (value_at(restart), value_at(restart + skew_ns))
+        assert [pv for pv, *_ in rig.archive.reads].count("SP") <= 2
+
+    async def test_that_the_window_begins_in_is_read_once(self, rig):
+        """The live feed had changes the archive did not store, so its last sample is from before the live ones."""
+        rig.archive.changes["P"] = [NOW - 50 * HOUR]
+        await rig.live(seconds=30)
+        await self._outage(rig, 30)
+        rig.reads()
+        for _ in range(40):
+            await rig.live()
+            now = rig.clock.now_ns()
+            await rig.source.read_aligned(["P"], now - 20 * MIN, now, align="last", index="union", live=True)
+        assert rig.reads() == 1
+
     async def test_leaves_the_other_readers_of_the_ring_alone(self, rig):
         """A table reads what arrived live, in the order it was received."""
         await rig.read_to_now(NOW - HOUR)
@@ -441,6 +487,52 @@ class TestALostConnection:
         await rig.live(seconds=120)
         for period in [(NOW - 30 * MIN, end), (start - MIN, end), (start, end - MIN)]:
             assert await rig.read(*period) == expected(*period)
+
+
+@pytest.mark.parametrize("looks_back", [True, False])
+async def test_an_archive_without_a_sample_is_read_once(monkeypatch, looks_back):
+    """A readout and a live curve of one channel on a page: the readout's ring of size 1 was trimmed before."""
+    rig = Rig()
+    monkeypatch.setattr("canopy.formula_engine.services.formula_service.time.time_ns", rig.clock.now_ns)
+    rig.archive.changes["P"] = []
+    if not looks_back:
+        _cannot_look_back(rig)
+    curves = 0
+
+    async def send(frame):
+        nonlocal curves
+        curves += frame["type"] == "result" and frame["id"] == "curve"
+
+    async def subscribe(pvs):
+        pass
+
+    async def subscribe_latest(pvs):
+        for pv in pvs:
+            await rig.buffer.seed(pv, [], max_points=1)
+
+    manager = SubscriptionManager(
+        formula_service=service_of(rig),
+        on_change_fn=rig.notifier.subscribe,
+        subscribe_live_fn=subscribe,
+        subscribe_latest_fn=subscribe_latest,
+        input_wait_notify_s=0,
+    )
+    specs = {kind: FormulaSpec(kind=kind, expression="{x}", bindings={"x": "P"}) for kind in ("scalar", "timeseries")}
+    try:
+        await manager.add_subscription("c", "readout", specs["scalar"], 0, 0, send)
+        await rig.live(seconds=30)
+        await manager.add_subscription("c", "curve", specs["timeseries"], -HOUR, 0, send)
+        for _ in range(20):
+            before = curves
+            await rig.live()
+            for _ in range(200):
+                if curves > before:
+                    break
+                await asyncio.sleep(0.005)
+    finally:
+        await manager.shutdown()
+    assert curves >= 20
+    assert rig.reads() == 1
 
 
 class TestAChannelThatRarelyChanges:
@@ -520,14 +612,7 @@ class TestAChannelThatRarelyChanges:
             assert window.arrays["SP"].tolist() == [value_at(ts) for ts in (held, *changes)]
 
     async def test_in_an_archive_that_cannot_look_back(self, rig):
-        fetch = rig.archive.fetch_window
-
-        async def window_only(pv, *args, include_last_before=False, **kwargs):
-            if include_last_before:
-                raise LastBeforeNotSupported("polled")
-            return await fetch(pv, *args, **kwargs)
-
-        rig.source._fetch_window = window_only
+        _cannot_look_back(rig)
         assert await rig.read(*PAST) == expected(*PAST)
 
 

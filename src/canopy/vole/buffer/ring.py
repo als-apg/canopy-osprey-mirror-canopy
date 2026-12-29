@@ -363,14 +363,13 @@ class PerPVRing:
         self.provisioned = True
         for from_ns, to_ns in parts:
             if live_ts is None or from_ns < live_ts:
-                if self._trimmed_to_ns is not None:
-                    from_ns = max(from_ns, self._trimmed_to_ns)
+                loaded_from_ns = from_ns if self._trimmed_to_ns is None else max(from_ns, self._trimmed_to_ns)
                 end = to_ns if live_ts is None else min(to_ns, live_ts - 1)
-                if from_ns > end:
-                    continue  # retention trimmed all of it straight back out
-                joins_live = to_present and to_ns >= min(end, sure_to_ns)
-                self._mark_loaded(from_ns, min(end, sure_to_ns), joins_live=joins_live)
-            else:
+                if loaded_from_ns <= end:  # else retention trimmed all of it straight back out
+                    joins_live = to_present and to_ns >= min(end, sure_to_ns)
+                    self._mark_loaded(loaded_from_ns, min(end, sure_to_ns), joins_live=joins_live)
+            # A part read for a gap begins at the archive's last sample before it: that can be before the live ones.
+            if live_ts is not None and to_ns > live_ts:
                 if self._gaps_trimmed_to_ns is not None:
                     from_ns = max(from_ns, self._gaps_trimmed_to_ns)
                 self._mark_gaps(from_ns, to_ns, sure_to_ns)

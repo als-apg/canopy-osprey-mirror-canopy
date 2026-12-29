@@ -141,7 +141,9 @@ class VoleDataSource:
         archived: dict[str, list[StoredSample]] = {}
         if self._can_provision():
             to_subscribe: list[str] = []
-            archived = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
+            held = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
+            reading = held is not None
+            archived = held or {}
             failed: HistoryUnavailable | None = None
             for pv in dict.fromkeys(pvs):
                 try:
@@ -149,8 +151,12 @@ class VoleDataSource:
                 except HistoryUnavailable as exc:
                     failed = exc
                     break
+                name = strip_protocol_prefix(pv)
                 if samples is not None:
-                    archived[strip_protocol_prefix(pv)] = samples
+                    archived[name] = samples
+                elif reading and name not in archived:
+                    # Another request loaded it meanwhile, and the next one can replace that.
+                    archived[name] = self._held(name, t0_ns, t1_ns)
             await self._subscribe(to_subscribe)
             if failed is not None:
                 raise failed
@@ -305,8 +311,8 @@ class VoleDataSource:
 
     def _held_before_reading(
         self, pvs: list[str], t0_ns: int, t1_ns: int, *, live: bool
-    ) -> dict[str, list[StoredSample]]:
-        """The samples of the PVs whose rings hold the whole period, when another PV has to be read first.
+    ) -> dict[str, list[StoredSample]] | None:
+        """The samples of the PVs whose rings hold the whole period; None when all do and nothing is read.
 
         Another request can replace the history in a ring while this one waits
         for the archive, so what the ring holds now is copied before the wait.
@@ -316,13 +322,14 @@ class VoleDataSource:
             pv for pv in dict.fromkeys(pvs) if not self._buffer.missing_history(pv, t0_ns, t1_ns, now_ns=now, live=live)
         ]
         if len(whole) == len(set(pvs)):
-            return {}
-        copies: dict[str, list[StoredSample]] = {}
-        for pv in whole:
-            before = self._buffer.sample_before(pv, t0_ns)
-            held = self._buffer.held_samples(pv, t0_ns, t1_ns)
-            copies[pv] = held if before is None else [before, *held]
-        return copies
+            return None
+        return {pv: self._held(pv, t0_ns, t1_ns) for pv in whole}
+
+    def _held(self, pv: str, t0_ns: int, t1_ns: int) -> list[StoredSample]:
+        """What ``pv``'s ring holds for a period, from the value that holds at its start on."""
+        before = self._buffer.sample_before(pv, t0_ns)
+        held = self._buffer.held_samples(pv, t0_ns, t1_ns)
+        return held if before is None else [before, *held]
 
     async def _load_history(
         self, pv: str, t0_ns: int, t1_ns: int, *, live: bool, to_subscribe: list[str]
