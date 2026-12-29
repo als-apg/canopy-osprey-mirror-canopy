@@ -463,8 +463,11 @@ class PerPVRing:
             self._gaps = [Gap.unread(sample.ts_ns + 1, sample.recv_ns - 1)]
             return
         if not self._samples or self._samples[-1].source != "live":
-            if from_ns is not None and self._loaded is not None:
-                self._loaded = self._loaded._replace(joins_live=False)
+            loaded = self._loaded
+            # A feed that begins long after the archive was read did not deliver what is between the two.
+            late = loaded is not None and sample.after_connect and sample.ts_ns > loaded.to_ns + 2 * ARCHIVE_LAG_NS
+            if loaded is not None and (from_ns is not None or late):
+                self._loaded = loaded._replace(joins_live=False)
             return
         if from_ns is None and sample.after_connect:
             from_ns = known_from(self._samples[-1]) + 1

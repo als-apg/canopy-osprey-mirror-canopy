@@ -368,6 +368,16 @@ class TestALostConnection:
         period = (NOW - MIN, NOW + 41 * MIN)
         assert await rig.read(*period) == expected(*period)
 
+    async def test_that_nobody_noted_before_the_first_live_sample(self, rig):
+        """The subscription delivers nothing for a while, and says nothing about a lost connection."""
+        await rig.read_to_now(NOW - HOUR)
+        rig.clock.advance(20 * MIN)
+        rig.reads()
+        for _ in range(60):
+            await rig.live()
+            assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+        assert rig.reads() == 1
+
     async def test_of_a_channel_that_did_not_change_meanwhile_costs_nothing(self, rig):
         """The reconnect reports the value the ring already has, so nothing is missing."""
         change = NOW - 30 * MIN
