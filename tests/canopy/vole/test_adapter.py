@@ -3,10 +3,9 @@
 import numpy as np
 import pytest
 
-from canopy.vole.errors import PVNotBuffered
+from canopy.vole.errors import PVNotBuffered, HistoryUnavailable
 from canopy.vole.adapter import VoleDataSource
 from canopy.contracts.sample import Sample, AlarmSeverity
-from canopy.vole.buffer.ring import LoadedPeriod
 
 # FakeClock starts at 1_000_000_000_000, max_points=1000
 _BASE = 1_000_000_000_000 - 50_000_000_000
@@ -122,7 +121,8 @@ class TestAutoProvision:
     async def test_read_aligned_provisions_only_missing_pvs(self, test_service, fake_clock):
         """Only PVs whose ring does not hold the period are fetched."""
         await test_service.seed("PV:EXISTS", _make_samples())
-        test_service.mark_provisioned("PV:EXISTS", LoadedPeriod(_BASE + 100, _BASE + 500, joins_live=False))
+        period = (_BASE + 100, _BASE + 500)
+        test_service.mark_read("PV:EXISTS", [period], now_ns=fake_clock.now_ns(), to_present=True)
 
         fetched_pvs: list[str] = []
 
@@ -145,7 +145,7 @@ class TestAutoProvision:
         assert fetched_pvs == ["PV:MISSING"]
 
     async def test_read_aligned_mole_error_still_subscribes_live(self, test_service, fake_clock):
-        """If Mole fetch raises, the PV is still subscribed to live updates but not marked provisioned."""
+        """If Mole fetch raises, the caller sees it. The PV is still subscribed, but not marked provisioned."""
 
         async def failing_fetch(pv, t0, t1, **kwargs):
             raise RuntimeError("archiver down")
@@ -159,7 +159,7 @@ class TestAutoProvision:
             test_service, fetch_window=failing_fetch, subscribe_live=fake_subscribe_live, clock=fake_clock
         )
 
-        with pytest.raises(PVNotBuffered):
+        with pytest.raises(HistoryUnavailable, match="PV:FAIL"):
             await adapter.read_aligned(["PV:FAIL"], _BASE + 100, _BASE + 500, align="last", index="union")
 
         assert subscribed == [["PV:FAIL"]]

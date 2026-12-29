@@ -17,8 +17,10 @@ from collections.abc import Callable, Awaitable
 import numpy as np
 
 from canopy.core.clock import Clock
+from canopy.core.errors import ErrorCode, CanopyError
+from canopy.vole.errors import HistoryUnavailable
 from canopy.contracts.sample import SEVERITY_ORDINAL, Sample, BinnedPoint, AlarmSeverity
-from canopy.vole.buffer.ring import Period, LoadedPeriod, StoredSample
+from canopy.vole.buffer.ring import ARCHIVE_LAG_NS, Period, Deferral, StoredSample
 from canopy.contracts.formula import IndexMode, AlignmentMode
 from canopy.epics.pv_protocol import strip_protocol_prefix
 from canopy.formula_engine.ports import RingSlice, SampleRecord, AlignedWindow
@@ -38,9 +40,11 @@ _INDEX_MAP: dict[IndexMode, str] = {
     "first_input": "first_input",
 }
 
-#: How long the archive may take to have a sample. A period that ends closer to
-#: now than this reaches the present: the newest samples come from the live feed.
-ARCHIVE_LAG_NS = 60 * 1_000_000_000
+#: Errors that say there is no archive of a PV. Its samples are then the live ones
+#: only. Any other error leaves open what the archive has.
+_NOT_ARCHIVED = frozenset(
+    {ErrorCode.PV_NOT_FOUND_IN_ARCHIVER, ErrorCode.ARCHIVER_NOT_CONFIGURED, ErrorCode.MODULE_UNAVAILABLE}
+)
 
 FetchWindowFn = Callable[..., Awaitable[list[Sample]]]
 FetchBinnedFn = Callable[..., Awaitable[list[BinnedPoint]]]
@@ -55,7 +59,8 @@ class VoleDataSource:
     """Implements the Formula Engine's ``DataSource`` protocol and the sample-record port over ``BufferService``.
 
     * ``read_aligned`` (history) reads from the archive whatever part of the
-      period a PV's ring does not hold; see `_load_history`.
+      period a PV's ring does not hold; see `_load_history`. It raises
+      ``HistoryUnavailable`` when that fails, never a curve that lacks the part.
     * ``read_latest`` of a live-fed name (``is_live_fed``) reads the ring as it
       is and never provisions: an archived value is never served as live.
     * ``last_at_or_before``, ``samples_since`` and ``ring_slice`` are the
@@ -137,13 +142,27 @@ class VoleDataSource:
         if self._can_provision():
             to_subscribe: list[str] = []
             archived = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
+            failed: HistoryUnavailable | None = None
             for pv in dict.fromkeys(pvs):
-                samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
+                try:
+                    samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
+                except HistoryUnavailable as exc:
+                    failed = exc
+                    break
                 if samples is not None:
                     archived[strip_protocol_prefix(pv)] = samples
             await self._subscribe(to_subscribe)
+            if failed is not None:
+                raise failed
         result = await self._buffer.read_aligned(
-            canonical, t0_ns, t1_ns, align=vole_align, index=vole_index, grid_dt_ns=grid_dt_ns, archived=archived
+            canonical,
+            t0_ns,
+            t1_ns,
+            align=vole_align,
+            index=vole_index,
+            grid_dt_ns=grid_dt_ns,
+            archived=archived,
+            from_start=True,
         )
 
         # Re-key arrays from canonical names back to the original PV names the Formula Engine expects
@@ -272,11 +291,14 @@ class VoleDataSource:
         canonical = strip_protocol_prefix(pv)
         async with self._lock_for(canonical):
             now = self._now_ns()
-            if self._buffer.is_provisioned(canonical) or now < self._buffer.provision_retry_after_ns(canonical):
+            if self._buffer.is_provisioned(canonical) or self._buffer.deferral(canonical, now) is not None:
                 return
-            samples = await self._fetch(pv, [(0, now)], now)
-            stored = samples is None or await self._store(pv, samples, now)
-            if samples is not None and stored:
+            try:
+                read = await self._fetch(pv, [(0, now)], now)
+            except HistoryUnavailable:
+                read = None
+            stored = read is None or await self._store(pv, read[0], now)
+            if read is not None and stored:
                 self._buffer.mark_provisioned(canonical)
         if stored:
             await self._subscribe([pv])
@@ -289,17 +311,15 @@ class VoleDataSource:
         Another request can replace the history in a ring while this one waits
         for the archive, so what the ring holds now is copied before the wait.
         """
-        to_present = t1_ns >= self._now_ns() - ARCHIVE_LAG_NS
+        now = self._now_ns()
         whole = [
-            pv
-            for pv in dict.fromkeys(pvs)
-            if not self._buffer.missing_history(pv, t0_ns, t1_ns, to_present=to_present, live=live)
+            pv for pv in dict.fromkeys(pvs) if not self._buffer.missing_history(pv, t0_ns, t1_ns, now_ns=now, live=live)
         ]
         if len(whole) == len(set(pvs)):
             return {}
         copies: dict[str, list[StoredSample]] = {}
         for pv in whole:
-            before = self._buffer.last_at_or_before(pv, t0_ns - 1)
+            before = self._buffer.sample_before(pv, t0_ns)
             held = self._buffer.held_samples(pv, t0_ns, t1_ns)
             copies[pv] = held if before is None else [before, *held]
         return copies
@@ -309,8 +329,11 @@ class VoleDataSource:
     ) -> list[StoredSample] | None:
         """Read from Mole the parts of a period ``pv``'s ring lacks, and return the period's samples.
 
-        None means that the ring answers alone: it lacks nothing, or the archive
-        could not be read (tried again after ``provision_retry_s``).
+        The samples begin with the value that held at ``t0_ns``, when there is
+        one. None means that the ring answers alone: it lacks nothing, or the PV
+        is not archived. ``HistoryUnavailable`` means that the archive could not
+        be read. A period in the past is then read again whenever it is asked for,
+        a period that ends now after ``provision_retry_s``.
 
         The ring keeps what was read when it has no loaded history yet or when the
         period reaches the present, so that a formula that follows now reads the
@@ -320,21 +343,30 @@ class VoleDataSource:
         """
         canonical = strip_protocol_prefix(pv)
         buffer = self._buffer
-        to_present = t1_ns >= self._now_ns() - ARCHIVE_LAG_NS
-        if not buffer.missing_history(canonical, t0_ns, t1_ns, to_present=to_present, live=live):
+        if not buffer.missing_history(canonical, t0_ns, t1_ns, now_ns=self._now_ns(), live=live):
             return None
 
         async with self._lock_for(canonical):
             now = self._now_ns()
+            to_present = live or t1_ns >= now - ARCHIVE_LAG_NS
             end_ns = now if to_present else t1_ns
-            parts = buffer.missing_history(canonical, t0_ns, end_ns, to_present=to_present, live=live)
-            if not parts or now < buffer.provision_retry_after_ns(canonical):
+            parts = buffer.missing_history(canonical, t0_ns, end_ns, now_ns=now, live=live)
+            if not parts:
                 return None
-
+            deferral = buffer.deferral(canonical, now)
             history_id = buffer.history_id(canonical)
-            keep = (to_present or buffer.loaded_period(canonical) is None) and bool(
+            no_room = deferral is not None and deferral.reason == "no_room"
+            if deferral is not None:
+                if deferral.reason == "failed" and to_present:
+                    raise HistoryUnavailable(deferral.detail)
+                if deferral.reason == "not_archived" or (no_room and (live or history_id is None)):
+                    return None
+
+            keep = (
+                not no_room
+                and (to_present or buffer.loaded_period(canonical) is None)
                 # What a full ring would trim straight back out is not worth seeding.
-                buffer.missing_history(canonical, t0_ns, end_ns, to_present=to_present, live=True)
+                and bool(buffer.missing_history(canonical, t0_ns, end_ns, now_ns=now, live=True))
             )
             if keep and not buffer.is_provisioned(canonical):
                 to_subscribe.append(pv)
@@ -342,49 +374,73 @@ class VoleDataSource:
             # Copied before the read: the ring may be trimmed meanwhile. A sample
             # before the period counts only when nothing between the two is missing.
             held = buffer.held_samples(canonical, t0_ns, end_ns)
-            before = buffer.last_at_or_before(canonical, t0_ns - 1) if parts[0][0] > t0_ns else None
+            before = buffer.sample_before(canonical, t0_ns) if parts[0][0] > t0_ns else None
             if before is not None:
                 held.insert(0, before)
 
-            samples = await self._fetch(pv, parts, now)
-            if samples is None:
+            read = await self._fetch(pv, parts, now, start_ns=t0_ns)
+            if read is None:
                 return None
+            samples, parts = read
 
             # The ring's history can only have been trimmed during the read, or lost
             # with the ring. Trimmed is fine: the loaded period is taken as it is now.
             if keep and history_id in (None, buffer.history_id(canonical)):
-                loaded = buffer.loaded_period(canonical)
-                if loaded is not None and t0_ns > loaded.to_ns + 1 and not loaded.joins_live:
-                    # The new period does not touch the loaded one. One ring holds one
-                    # period: a hole between two would read as a value that never changed.
-                    buffer.forget_loaded(canonical)
-                    loaded = None
-                if not await self._store(pv, samples, now, grow=True):
-                    if buffer.ring_max_points(canonical) is None and pv in to_subscribe:
-                        # Eviction dropped the ring and released its live ingest: do not
-                        # subscribe it straight back, which would rebuild the ring it just
-                        # dropped. The deferred retry provisions it once there is room.
-                        to_subscribe.remove(pv)
-                    return None
-                from_ns = t0_ns if loaded is None else min(t0_ns, loaded.from_ns)
-                to_ns = max(min(end_ns, now - ARCHIVE_LAG_NS), from_ns - 1)
-                if loaded is not None and parts[-1][1] <= loaded.to_ns:
-                    to_ns = loaded.to_ns  # only earlier samples were read
-                buffer.mark_provisioned(canonical, LoadedPeriod(from_ns, to_ns, joins_live=to_present))
+                buffer.forget_apart(canonical, parts)
+                if await self._store(pv, samples, now, grow=True):
+                    buffer.mark_read(canonical, parts, now_ns=now, to_present=to_present)
+                elif buffer.ring_max_points(canonical) is None and pv in to_subscribe:
+                    # Eviction dropped the ring and released its live ingest: do not
+                    # subscribe it straight back, which would rebuild the ring it just
+                    # dropped. The deferred retry provisions it once there is room.
+                    to_subscribe.remove(pv)
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
-    async def _fetch(self, pv: str, parts: list[Period], now_ns: int) -> list[Sample] | None:
-        """Read periods of ``pv`` from Mole; None, and no new try before ``provision_retry_s``, when that fails."""
+    async def _fetch(
+        self, pv: str, parts: list[Period], now_ns: int, *, start_ns: int | None = None
+    ) -> tuple[list[Sample], list[Period]] | None:
+        """Read periods of ``pv`` from Mole: the samples, and the periods they answer for.
+
+        A part that begins at ``start_ns`` also gets the last sample before it. The
+        archive has nothing between the two, so the part then begins at that sample.
+        None when ``pv`` is not archived. ``HistoryUnavailable`` when the archive
+        could not be read. Both are remembered for ``provision_retry_s``.
+        """
         assert self._fetch_window is not None
+        canonical = strip_protocol_prefix(pv)
+        retry_ns = now_ns + self._buffer.provision_retry_ns
         samples: list[Sample] = []
+        answered: list[Period] = []
         try:
             for from_ns, to_ns in parts:
-                samples += await self._fetch_window(pv, from_ns, to_ns, max_points=self._buffer.max_points)
-        except Exception:
-            self._buffer.defer_provision(strip_protocol_prefix(pv), now_ns + self._buffer.provision_retry_ns)
-            logger.info("PV %s could not be read from the archiver, using its buffered samples only", pv)
-            return None
-        return samples
+                part = await self._fetch_part(pv, from_ns, to_ns, with_last_before=from_ns == start_ns)
+                answered.append((min(from_ns, part[0].ts_ns) if part else from_ns, to_ns))
+                samples += part
+        except Exception as exc:
+            if isinstance(exc, CanopyError) and exc.error_code in _NOT_ARCHIVED:
+                self._buffer.defer_provision(canonical, Deferral(retry_ns, "not_archived"))
+                logger.info("PV %s is not archived, using its buffered samples only", pv)
+                return None
+            reason = exc.detail if isinstance(exc, CanopyError) else type(exc).__name__
+            detail = f"The archived samples of {pv} could not be read: {reason}"
+            self._buffer.defer_provision(canonical, Deferral(retry_ns, "failed", detail))
+            logger.warning("%s", detail, exc_info=not isinstance(exc, CanopyError))
+            raise HistoryUnavailable(detail) from exc
+        deferral = self._buffer.deferral(canonical, now_ns)
+        if deferral is not None and deferral.reason == "failed":
+            self._buffer.end_deferral(canonical)  # the archive answers again
+        return samples, answered
+
+    async def _fetch_part(self, pv: str, from_ns: int, to_ns: int, *, with_last_before: bool) -> list[Sample]:
+        assert self._fetch_window is not None
+        max_points = self._buffer.max_points
+        if with_last_before:
+            try:
+                return await self._fetch_window(pv, from_ns, to_ns, max_points=max_points, include_last_before=True)
+            except CanopyError as exc:
+                if exc.error_code != ErrorCode.LAST_BEFORE_NOT_SUPPORTED:
+                    raise
+        return await self._fetch_window(pv, from_ns, to_ns, max_points=max_points)
 
     async def _store(self, pv: str, samples: list[Sample], now_ns: int, *, grow: bool = False) -> bool:
         """Seed ``pv``'s ring; False when memory pressure cut or dropped it.
@@ -404,7 +460,7 @@ class VoleDataSource:
             # dropped, or (pinned) shrunk to its settle depth: the history it holds
             # is cut. Leave it unprovisioned (marking would also recreate a dropped
             # ring) and retry after provision_retry_s, when there may be room.
-            self._buffer.defer_provision(canonical, now_ns + self._buffer.provision_retry_ns)
+            self._buffer.defer_provision(canonical, Deferral(now_ns + self._buffer.provision_retry_ns, "no_room"))
             logger.info("PV %s: seeded history was trimmed under memory pressure; retrying later", pv)
             return False
         logger.info("PV %s: seeded %d/%d samples from Mole", pv, stored, len(samples))

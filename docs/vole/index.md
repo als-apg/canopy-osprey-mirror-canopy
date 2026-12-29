@@ -33,7 +33,15 @@ This happens transparently on first access. A later evaluation is answered from 
 - **A period in the past** is read for that evaluation only. The buffer does not keep it, so it takes no memory from other PVs.
 - **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update.
 
-A live formula (`t1Ns` = 0) reaches back no further than the PV's ring does (`max_points` samples). A request with a fixed end is always answered for its whole period. If Mole cannot be read, or the memory ceiling cuts what was just read, the answer has only the samples in the buffer, and Mole is asked again after 60 s.
+A live formula (`t1Ns` = 0) reaches back no further than the PV's ring does (`max_points` samples). A request with a fixed end is answered for its whole period.
+
+A period "ends now" when it ends less than 60 s before the server's time. A client whose clock is further behind asks for periods in the past, so Mole is read for each of its requests.
+
+### What the answer says when something is missing
+
+- **Mole cannot be read** — the evaluation fails with `archiver_unavailable` (503), also when the buffer holds a part of the period. A period in the past is read again on the next request. For a period that ends now Mole is asked again after 60 s, or as soon as another read of the PV succeeds. A PV that is not archived is no failure: its live samples are all there is.
+- **The PV's connection was lost** — the buffer does not count the outage as complete. The next evaluation over it reads that part from Mole, a live formula once. While the connection is still down, a period that ends now is read about once a minute, so its end can be up to two minutes old.
+- **The PV did not change in the period** — the value that holds at `t0Ns` is the last one before it, from the buffer or from Mole. If every input has one, the result begins with a point at `t0Ns`. If Mole has no earlier value, the curve begins at the first sample.
 
 ## Data lifecycle
 

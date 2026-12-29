@@ -12,7 +12,7 @@ from canopy.vole.config import VoleConfig
 from canopy.vole.errors import PVNotBuffered, BufferAtCapacity
 from canopy.core.decimation import uniform_time_decimate
 from canopy.contracts.sample import Sample
-from canopy.vole.buffer.ring import Outage, Period, LoadedPeriod, StoredSample
+from canopy.vole.buffer.ring import Outage, Period, Deferral, LoadedPeriod, StoredSample
 from canopy.vole.buffer.store import PVStore
 from canopy.vole.schemas.buffer import PerPVInfoDTO, VoleStatsDTO
 from canopy.vole.services.notifier import ChangeNotifier
@@ -45,7 +45,7 @@ class BufferService:
         self._notifier = notifier
         # Provision deferrals of PVs with no ring yet; pruned of expired entries
         # whenever it grows past ``_retry_prune_at``.
-        self._retry_after: dict[str, int] = {}
+        self._retry_after: dict[str, Deferral] = {}
         self._retry_prune_at = _RETRY_PRUNE_MIN
 
     @property
@@ -145,12 +145,12 @@ class BufferService:
         ring = self._store.get(pv)
         return ring is not None and ring.provisioned
 
-    def mark_provisioned(self, pv: str, loaded: LoadedPeriod | None = None) -> None:
-        """Mark ``pv``'s ring provisioned; ``loaded`` is the period it now holds the archive's samples for."""
-        ring = self._store.get_or_create(pv)
-        ring.provisioned = True
-        if loaded is not None:
-            ring.set_loaded(loaded)
+    def mark_provisioned(self, pv: str) -> None:
+        self._store.get_or_create(pv).provisioned = True
+
+    def mark_read(self, pv: str, parts: list[Period], *, now_ns: int, to_present: bool) -> None:
+        """Mark ``pv``'s ring provisioned: it holds what the archive had for ``parts`` at ``now_ns``."""
+        self._store.get_or_create(pv).mark_read(parts, now_ns=now_ns, to_present=to_present)
 
     def loaded_period(self, pv: str) -> LoadedPeriod | None:
         ring = self._store.get(pv)
@@ -161,12 +161,12 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.history_id if ring is not None else None
 
-    def forget_loaded(self, pv: str) -> None:
+    def forget_apart(self, pv: str, parts: list[Period]) -> None:
         ring = self._store.get(pv)
         if ring is not None:
-            ring.forget_loaded()
+            ring.forget_apart(parts)
 
-    def missing_history(self, pv: str, t0_ns: int, t1_ns: int, *, to_present: bool, live: bool) -> list[Period]:
+    def missing_history(self, pv: str, t0_ns: int, t1_ns: int, *, now_ns: int, live: bool) -> list[Period]:
         """The parts of a period to read from the archive; see `PerPVRing.missing_history`.
 
         ``live``: only the parts the ring can keep, so that the next update finds them there.
@@ -175,11 +175,15 @@ class BufferService:
         if ring is None:
             return [(t0_ns, t1_ns)]
         capacity = self.max_points if live else None
-        return ring.missing_history(t0_ns, t1_ns, to_present=to_present, capacity=capacity)
+        return ring.missing_history(t0_ns, t1_ns, now_ns=now_ns, capacity=capacity)
 
     def held_samples(self, pv: str, t0_ns: int, t1_ns: int) -> list[StoredSample]:
         ring = self._store.get(pv)
         return ring.slice(t0_ns, t1_ns) if ring is not None else []
+
+    def sample_before(self, pv: str, ts_ns: int) -> StoredSample | None:
+        ring = self._store.get(pv)
+        return ring.sample_before(ts_ns) if ring is not None else None
 
     def archive_samples(self, samples: list[Sample]) -> list[StoredSample]:
         """Archive samples as a ring stores them, sorted by time."""
@@ -188,35 +192,42 @@ class BufferService:
             key=lambda s: s.ts_ns,
         )
 
-    def provision_retry_after_ns(self, pv: str) -> int:
+    def deferral(self, pv: str, now_ns: int) -> Deferral | None:
+        """The deferral of ``pv`` that has not run out at ``now_ns``."""
         ring = self._store.get(pv)
-        side = self._retry_after.get(pv, 0)
-        if ring is None:
-            return side
-        if side:
+        side = self._retry_after.get(pv)
+        if ring is not None and side is not None:
             # A deferral recorded before the ring existed moves onto the ring.
             del self._retry_after[pv]
-            ring.provision_retry_after_ns = max(ring.provision_retry_after_ns, side)
-        return ring.provision_retry_after_ns
+            if ring.deferral is None or side.until_ns > ring.deferral.until_ns:
+                ring.deferral = side
+        deferral = ring.deferral if ring is not None else side
+        return deferral if deferral is not None and now_ns < deferral.until_ns else None
 
-    def defer_provision(self, pv: str, until_ns: int) -> None:
-        """Record that a failed provision of ``pv`` may be retried after ``until_ns``.
+    def defer_provision(self, pv: str, deferral: Deferral) -> None:
+        """Record that ``pv`` could not be provisioned, and when it may be tried again.
 
         Kept on the ring when there is one, else in a side table (a refused PV has
         no ring yet) so a PV the archiver refuses costs one Mole call per period.
         """
         ring = self._store.get(pv)
         if ring is not None:
-            ring.provision_retry_after_ns = until_ns
+            ring.deferral = deferral
             return
-        self._retry_after[pv] = until_ns
+        self._retry_after[pv] = deferral
         if len(self._retry_after) >= self._retry_prune_at:
             self._prune_retry_after()
+
+    def end_deferral(self, pv: str) -> None:
+        self._retry_after.pop(pv, None)
+        ring = self._store.get(pv)
+        if ring is not None:
+            ring.deferral = None
 
     def _prune_retry_after(self) -> None:
         """Forget deferrals that have expired; a PV asked for again simply provisions afresh."""
         now = self._clock.now_ns()
-        self._retry_after = {pv: until for pv, until in self._retry_after.items() if until > now}
+        self._retry_after = {pv: d for pv, d in self._retry_after.items() if d.until_ns > now}
         # Amortised: the next prune waits until the table has doubled again.
         self._retry_prune_at = max(_RETRY_PRUNE_MIN, 2 * len(self._retry_after))
 
@@ -320,6 +331,7 @@ class BufferService:
         index: str = "union",
         grid_dt_ns: int | None = None,
         archived: Mapping[str, list[StoredSample]] | None = None,
+        from_start: bool = False,
     ) -> AlignedResult:
         """Multi-PV aligned read.
 
@@ -327,6 +339,9 @@ class BufferService:
         by time. They are joined with the ring's own, which win at equal times,
         and are not stored. The last one before ``t0_ns``, or none, is then the
         value that holds at the start of the window.
+
+        ``from_start`` begins the index at ``t0_ns`` when every PV has a value
+        there, so that a PV that last changed before the window is not left out.
         """
         archived = archived or {}
         missing = [pv for pv in pvs if not self._store.contains(pv)]
@@ -367,6 +382,7 @@ class BufferService:
             index=index,
             grid_dt_ns=grid_dt_ns,
             pre_window_samples=pre_window_samples,
+            from_start=from_start,
         )
 
     async def read_latest(self, pv: str) -> Sample | None:

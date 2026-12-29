@@ -1,0 +1,621 @@
+"""A formula curve is whole or an error: a failed archive read, a lost connection, a channel that rarely changes.
+
+Each test counts the archive reads as well: whatever went wrong, a live formula
+does not read the archive on every update.
+"""
+
+from __future__ import annotations
+
+import random
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from canopy.main import app
+from tests.conftest import READ_HEADERS
+from canopy.core.errors import ErrorCode, ModuleUnavailable
+from canopy.vole.errors import HistoryUnavailable
+from canopy.vole.buffer.ring import MAX_GAPS, BYTES_PER_SAMPLE
+from canopy.contracts.formula import FormulaSpec
+from canopy.formula_engine.app import app as formula_engine_app
+from canopy.formula_engine.app import _fetch_window as fetch_window_of_the_deployment
+from canopy.mole.adapters.base import (
+    ArchiverTimeout,
+    PVNotFoundInArchiver,
+    ArchiverNotConfigured,
+    LastBeforeNotSupported,
+)
+from canopy.formula_engine.config import FormulaEngineConfig
+from tests.canopy.vole.history_rig import (
+    MIN,
+    NOW,
+    HOUR,
+    STEP,
+    S,
+    Rig,
+    expected,
+    value_at,
+)
+from canopy.formula_engine.dependencies import get_formula_service
+from canopy.formula_engine.services.parser import Parser
+from canopy.formula_engine.services.formula_service import FormulaService
+from canopy.formula_engine.services.subscription_manager import SubscriptionManager
+
+PAST = (NOW - 3 * HOUR, NOW - 2 * HOUR)
+EARLIER = (NOW - 9 * HOUR, NOW - 8 * HOUR)
+
+
+@pytest.fixture
+def rig():
+    return Rig()
+
+
+def service_of(rig: Rig) -> FormulaService:
+    return FormulaService(rig.source, Parser(), FormulaEngineConfig())
+
+
+class TestAFailedRead:
+    async def test_of_a_period_in_the_past_is_an_error_and_each_new_try_reads_again(self, rig):
+        await rig.read(*PAST)
+        period = (NOW - 150 * MIN, NOW - 90 * MIN)  # the ring holds the first half
+        rig.archive.fails = True
+        for _ in range(3):
+            with pytest.raises(HistoryUnavailable, match="P could not be read: archiver down"):
+                await rig.read(*period)
+        rig.archive.fails = False
+        assert await rig.read(*period) == expected(*period)
+
+    async def test_does_not_hold_up_another_period(self, rig):
+        await rig.read(*PAST)
+        rig.archive.fails = True
+        with pytest.raises(HistoryUnavailable):
+            await rig.read(*EARLIER)
+        assert await rig.read(PAST[0] + MIN, PAST[1]) == expected(PAST[0] + MIN, PAST[1])  # the ring has it
+        rig.archive.fails = False
+        other = (NOW - 5 * HOUR, NOW - 4 * HOUR)
+        assert await rig.read(*other) == expected(*other)
+
+    async def test_of_a_live_formula_is_an_error_and_not_tried_on_every_update(self, rig):
+        rig.archive.fails = True
+        for _ in range(5):
+            with pytest.raises(HistoryUnavailable):
+                await rig.read_to_now(NOW - HOUR)
+            await rig.live()
+        assert rig.reads() == 1
+
+        rig.archive.fails = False
+        await rig.live(seconds=30)
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+        assert rig.reads() == 1
+
+    async def test_leaves_a_live_formula_alone_that_lacks_nothing(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        rig.archive.fails = True
+        with pytest.raises(HistoryUnavailable):
+            await rig.read(*EARLIER)
+        for _ in range(5):
+            await rig.live()
+            assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+
+    async def test_ends_for_live_formulas_with_the_first_read_that_succeeds(self, rig):
+        rig.archive.fails = True
+        with pytest.raises(HistoryUnavailable):
+            await rig.read_to_now(NOW - HOUR)
+        rig.archive.fails = False
+        await rig.read(*EARLIER)
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, NOW)
+
+    async def test_of_one_channel_fails_the_formula(self, rig):
+        """Its other channel is still subscribed, and so is the one that failed."""
+        fetch = rig.archive.fetch_window
+
+        async def b_times_out(pv, *args, **kwargs):
+            if pv == "B":
+                raise ArchiverTimeout("no answer")
+            return await fetch(pv, *args, **kwargs)
+
+        rig.source._fetch_window = b_times_out
+        with pytest.raises(HistoryUnavailable, match="B could not be read: no answer"):
+            await rig.source.read_aligned(["A", "B"], *PAST, align="last", index="union")
+        assert rig.subscribed == ["A", "B"]
+
+    @pytest.mark.parametrize("error", [PVNotFoundInArchiver, ArchiverNotConfigured, ModuleUnavailable])
+    async def test_is_not_meant_when_there_is_no_archive_of_the_channel(self, rig, error):
+        """Its live samples are all there is, and Mole is asked once a minute."""
+        asked = 0
+
+        async def not_archived(pv, *args, **kwargs):
+            nonlocal asked
+            asked += 1
+            raise error("no archive")
+
+        rig.source._fetch_window = not_archived
+        await rig.live()
+        for _ in range(5):
+            await rig.live()
+            assert await rig.read_to_now(NOW - HOUR) == expected(NOW + STEP, rig.clock.now_ns())
+        assert asked == 1
+
+    async def test_is_not_meant_in_a_deployment_without_the_archiver_module(self, rig, monkeypatch):
+        monkeypatch.setattr("canopy.mole.gateway._service", None)
+        rig.source._fetch_window = fetch_window_of_the_deployment
+        await rig.live(seconds=30)
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW + STEP, rig.clock.now_ns())
+
+    async def test_that_nobody_foresaw_is_an_error_as_well(self, rig):
+        async def broken(pv, *args, **kwargs):
+            raise RuntimeError("some secret")
+
+        rig.source._fetch_window = broken
+        with pytest.raises(HistoryUnavailable) as raised:
+            await rig.read(*PAST)
+        assert "secret" not in raised.value.detail
+
+    def test_reaches_the_page_as_an_error_it_tries_again(self, rig):
+        """503: the Data Browser shows it and asks again by itself."""
+        rig.archive.fails = True
+        formula_engine_app.dependency_overrides[get_formula_service] = lambda: service_of(rig)
+        body = {
+            "spec": {"kind": "timeseries", "expression": "{x}", "bindings": {"x": "P"}},
+            "t0Ns": PAST[0],
+            "t1Ns": PAST[1],
+        }
+        try:
+            with TestClient(app) as client:
+                failed = client.post("/formula-engine/v1/evaluate", json=body, headers=READ_HEADERS)
+                rig.archive.fails = False
+                again = client.post("/formula-engine/v1/evaluate", json=body, headers=READ_HEADERS)
+        finally:
+            formula_engine_app.dependency_overrides.pop(get_formula_service, None)
+        assert failed.status_code == 503
+        assert failed.json() == {
+            "code": "archiver_unavailable",
+            "detail": "The archived samples of P could not be read: archiver down",
+        }
+        assert again.status_code == 200
+        assert again.json()["timeseries"]["tsNs"] == expected(*PAST)
+
+    async def test_reaches_a_live_subscription_as_a_retryable_error(self, rig, monkeypatch):
+        monkeypatch.setattr("canopy.formula_engine.services.formula_service.time.time_ns", rig.clock.now_ns)
+        rig.archive.fails = True
+        frames: list[dict] = []
+
+        async def send(frame):
+            frames.append(frame)
+
+        async def subscribe(pvs):
+            pass
+
+        async def until(kind):
+            for _ in range(300):
+                if any(frame["type"] == kind for frame in frames):
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError(f"no {kind} frame in {frames}")
+
+        manager = SubscriptionManager(
+            formula_service=service_of(rig),
+            on_change_fn=rig.notifier.subscribe,
+            subscribe_live_fn=subscribe,
+            subscribe_latest_fn=subscribe,
+            input_wait_notify_s=0,
+        )
+        spec = FormulaSpec(kind="timeseries", expression="{x}", bindings={"x": "P"})
+        try:
+            await manager.add_subscription("c", "s", spec, NOW - HOUR, 0, send)
+            await until("error")
+            assert frames[0]["code"] == ErrorCode.ARCHIVER_UNAVAILABLE.value
+            assert frames[0]["retryable"] is True
+            assert not [frame for frame in frames if frame["type"] == "result"]
+            rig.archive.fails = False
+            rig.clock.advance(MIN)
+            await until("result")
+        finally:
+            await manager.shutdown()
+        assert frames[-1]["data"]["timeseries"]["tsNs"] == expected(NOW - HOUR, NOW + MIN)
+        assert rig.reads() == 2
+
+
+class TestALostConnection:
+    """``live`` after ``disconnect`` is the reconnect: its first sample is stored before the outage closes."""
+
+    async def _outage(self, rig: Rig, minutes: int = 20) -> tuple[int, int]:
+        start = rig.clock.now_ns()
+        await rig.disconnect()
+        rig.clock.advance(minutes * MIN)
+        await rig.live()
+        return start, rig.clock.now_ns()
+
+    async def test_is_read_by_the_next_fixed_period_over_it(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        start, end = await self._outage(rig)
+        await rig.live(seconds=300)
+        for period in [
+            (start, end),
+            (start - 90 * S, end + 90 * S),
+            (start + 5 * MIN, end + MIN),  # begins inside the outage
+            (start - MIN, end - 5 * MIN),  # ends inside it
+            (start + 5 * MIN, end - 5 * MIN),
+            (end + STEP, end + 2 * MIN),  # begins right after it
+        ]:
+            assert await rig.read(*period) == expected(*period)
+
+    async def test_is_read_once_by_a_live_formula(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        await self._outage(rig)
+        rig.reads()
+        for _ in range(60):
+            assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+            await rig.live()
+        assert rig.reads() == 1
+
+    async def test_is_read_once_when_the_page_follows_now_with_a_fixed_end(self, rig):
+        await rig.read(NOW - HOUR, NOW)
+        await rig.live(seconds=100)
+        await self._outage(rig)
+        rig.reads()
+        for _ in range(60):
+            now = rig.clock.now_ns()
+            assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
+            await rig.live()
+        assert rig.reads() == 1
+
+    async def test_that_the_archive_received_late_is_whole_for_a_later_period(self):
+        rig = Rig(lag_ns=40 * S)
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        start, end = await self._outage(rig)
+        await rig.read_to_now(NOW - HOUR)  # the archive lacks the last 40 s of the outage
+        await rig.live(seconds=300)
+        assert await rig.read(start - MIN, end + MIN) == expected(start - MIN, end + MIN)
+
+    async def test_is_read_for_the_part_a_live_formula_shows(self, rig):
+        """A formula that begins inside the outage, then one that begins before it."""
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        start, end = await self._outage(rig)
+        for t0 in (start + 10 * MIN, start - MIN):
+            rig.reads()
+            assert await rig.read(t0, rig.clock.now_ns()) == expected(t0, rig.clock.now_ns())
+            assert rig.reads() == 1
+            for _ in range(10):
+                await rig.live()
+                assert await rig.read_to_now(t0) == expected(t0, rig.clock.now_ns())
+            assert rig.reads() == 0
+
+    async def test_that_still_lasts_is_read_for_a_fixed_period(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        await rig.disconnect()
+        rig.clock.advance(30 * MIN)
+        for period in [(NOW - MIN, NOW + 20 * MIN), (NOW + 10 * MIN, NOW + 25 * MIN)]:
+            assert await rig.read(*period) == expected(*period)
+
+    async def test_that_still_lasts_is_read_once_a_minute_by_a_live_formula(self, rig):
+        """Another channel of the formula goes on and drives its updates."""
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        await rig.disconnect()
+        rig.reads()
+        for _ in range(180):  # half an hour
+            await rig.live("OTHER")
+            now = rig.clock.now_ns()
+            curve = await rig.read_to_now(NOW - HOUR)
+            assert curve == expected(NOW - HOUR, now)[: len(curve)]
+            assert curve[-1] >= now - 2 * MIN
+        assert rig.reads() <= 31
+
+        await rig.live()  # back
+        rig.clock.advance(MIN)
+        now = rig.clock.now_ns()
+        curve = await rig.read_to_now(NOW - HOUR)
+        assert curve == expected(NOW - HOUR, now - MIN)
+        assert rig.reads() <= 1
+
+    async def test_before_the_first_live_sample(self, rig):
+        """The archive was loaded, but the live side reaches the channel only later."""
+        await rig.disconnect()
+        await rig.read_to_now(NOW - HOUR)
+        rig.clock.advance(20 * MIN)
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+        rig.clock.advance(20 * MIN)
+        rig.reads()
+        for _ in range(10):
+            await rig.live()
+            assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+        assert rig.reads() == 1
+        period = (NOW - MIN, NOW + 41 * MIN)
+        assert await rig.read(*period) == expected(*period)
+
+    async def test_of_a_channel_that_did_not_change_meanwhile_costs_nothing(self, rig):
+        """The reconnect reports the value the ring already has, so nothing is missing."""
+        change = NOW - 30 * MIN
+        rig.archive.changes["P"] = [change]
+        await rig.send("P", change, frame="initial")
+        await rig.read_to_now(NOW - HOUR)
+        rig.reads()
+        for _ in range(20):
+            await rig.disconnect()
+            rig.clock.advance(MIN)
+            await rig.send("P", change)
+            assert await rig.read_to_now(NOW - HOUR) == [change]
+        assert rig.reads() == 0
+
+    async def test_again_and_again_does_not_read_on_every_update(self, rig):
+        """Whole for a fixed period; a live formula reads at most once a minute."""
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        rig.reads()
+        for _ in range(60):
+            await rig.disconnect()
+            rig.clock.advance(2 * STEP)
+            await rig.live()  # 30 s per round
+            await rig.read_to_now(NOW - HOUR)
+        assert rig.reads() <= 31
+        period = (NOW - MIN, rig.clock.now_ns() - 2 * MIN)
+        assert await rig.read(*period) == expected(*period)
+
+    async def test_more_often_than_the_ring_notes_loses_nothing(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live()
+        for _ in range(MAX_GAPS + 20):
+            await rig.disconnect()
+            rig.clock.advance(STEP)
+            await rig.live()
+        rig.clock.advance(2 * MIN)
+        assert len(rig.buffer._store.get("P")._gaps) == MAX_GAPS
+        period = (NOW, NOW + MAX_GAPS * 2 * STEP)
+        assert await rig.read(*period) == expected(*period)
+
+    async def test_on_a_full_ring(self):
+        """What is read for the outage pushes out the oldest samples, once and not on every update."""
+        rig = Rig(max_points=200)
+        await rig.read_to_now(NOW - 20 * MIN)
+        await rig.live(seconds=900)
+        await self._outage(rig, 10)
+        rig.reads()
+        for _ in range(250):  # until the outage has left the ring, and longer
+            now = rig.clock.now_ns()
+            curve = await rig.read_to_now(NOW - 20 * MIN)
+            assert curve[-200:] == expected(NOW - 20 * MIN, now)[-200:]
+            assert rig.buffer.ring_count("P") <= 200
+            await rig.live()
+        assert rig.reads() <= 3
+
+    async def test_with_more_samples_than_the_ring_holds(self):
+        """The channel's latest live value stays; a live formula begins where the ring does."""
+        rig = Rig(max_points=100)
+        await rig.read_to_now(NOW - 10 * MIN)
+        await rig.live(seconds=100)
+        latest = rig.clock.now_ns()
+        await rig.disconnect()
+        rig.clock.advance(30 * MIN)
+        await rig.read_to_now(NOW - 10 * MIN)
+        assert (await rig.buffer.read_latest("P")).ts_ns == latest
+        assert rig.buffer.ring_count("P") == 100
+        rig.reads()
+        for _ in range(3):
+            await rig.live("OTHER")
+            await rig.read_to_now(NOW - 10 * MIN)
+        assert rig.reads() == 0
+        for period in [(NOW, NOW + 29 * MIN), (NOW + 5 * MIN, NOW + 10 * MIN), (NOW + 25 * MIN, NOW + 28 * MIN)]:
+            assert await rig.read(*period) == expected(*period)
+        await rig.live(seconds=100)
+        assert await rig.read(NOW - MIN, rig.clock.now_ns()) == expected(NOW - MIN, rig.clock.now_ns())
+
+    async def test_leaves_the_other_readers_of_the_ring_alone(self, rig):
+        """A table reads what arrived live, in the order it was received."""
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=100)
+        start, end = await self._outage(rig)
+        await rig.live(seconds=100)
+
+        def table():
+            port = rig.source
+            ring = port.ring_slice("P", NOW)
+            return (
+                ring.ts_ns.tolist(),
+                ring.outages,
+                port.samples_since("P", NOW),
+                port.last_at_or_before("P", start + 10 * MIN),
+                port.last_at_or_before("P", end + MIN),
+            )
+
+        before = table()
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+        assert table() == before
+
+    async def test_in_a_ring_that_memory_pressure_shrank(self):
+        """The ring keeps its newest live samples; what it had read for the outage no longer counts as held."""
+        rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 700)
+        rig.buffer.pin(["P", "T"], holder="table")
+        await rig.read_to_now(NOW - 30 * MIN)
+        await rig.live(seconds=100)
+        start, end = await self._outage(rig, 10)
+        assert await rig.read_to_now(NOW - 30 * MIN) == expected(NOW - 30 * MIN, rig.clock.now_ns())
+        rig.buffer._store.get("P").shrink_to(4)
+        assert rig.buffer.ring_count("P") == 4
+        await rig.live(seconds=120)
+        for period in [(NOW - 30 * MIN, end), (start - MIN, end), (start, end - MIN)]:
+            assert await rig.read(*period) == expected(*period)
+
+
+class TestAChannelThatRarelyChanges:
+    async def test_has_the_value_from_before_the_period(self, rig):
+        """Readback minus setpoint, with a setpoint that last changed two days earlier."""
+        rig.archive.changes["SP"] = [NOW - 50 * HOUR, PAST[0] + 30 * MIN]
+        spec = FormulaSpec(kind="timeseries", expression="{rb} - {sp}", bindings={"rb": "RB", "sp": "SP"})
+        result = (await service_of(rig).evaluate(spec, t0_ns=PAST[0], t1_ns=PAST[1])).timeseries
+        assert result.ts_ns == expected(*PAST)
+        changed = PAST[0] + 30 * MIN
+        held = value_at(NOW - 50 * HOUR)
+        assert result.values == [value_at(ts) - (held if ts < changed else value_at(changed)) for ts in result.ts_ns]
+
+    @pytest.mark.parametrize("index", ["union", "first_input"])
+    async def test_alone_gives_a_curve_from_the_start(self, rig, index):
+        rig.archive.changes["SP"] = [NOW - 50 * HOUR]
+        window = await rig.source.read_aligned(["SP"], *PAST, align="last", index=index)
+        assert window.ts_ns.tolist() == [PAST[0]]
+        assert window.arrays["SP"].tolist() == [value_at(NOW - 50 * HOUR)]
+
+    async def test_with_no_earlier_value_begins_at_its_first_sample(self, rig):
+        first = PAST[0] + 30 * MIN
+        rig.archive.changes["SP"] = [first]
+        assert await rig.read(*PAST, "SP") == [first]
+        window = await rig.source.read_aligned(["RB", "SP"], *PAST, align="last", index="union")
+        assert window.ts_ns.tolist() == expected(*PAST)
+        for ts, value in zip(window.ts_ns.tolist(), window.arrays["SP"].tolist()):
+            assert value == value_at(first) if ts >= first else value != value
+
+    async def test_that_was_never_archived_gives_no_value(self, rig):
+        rig.archive.changes["SP"] = []
+        assert await rig.read(*PAST, "SP") == []
+
+    async def test_in_a_live_formula_is_read_once(self, rig):
+        """Its value stays the start of the window while the window moves on."""
+        change = NOW - 50 * HOUR
+        rig.archive.changes["SP"] = [change]
+        for _ in range(60):
+            now = rig.clock.now_ns()
+            window = await rig.source.read_aligned(
+                ["RB", "SP"], now - HOUR, now, align="last", index="union", live=True
+            )
+            assert window.ts_ns.tolist() == expected(now - HOUR, now)
+            assert window.arrays["SP"].tolist() == [value_at(change)] * len(window.ts_ns)
+            await rig.live("RB")
+        assert sorted(pv for pv, *_ in rig.archive.reads) == ["RB", "SP"]
+
+    async def test_after_a_period_in_the_past(self, rig):
+        """The later period begins with the value the archive has, whichever period was loaded first."""
+        rig.archive.changes["SP"] = [NOW - 50 * HOUR, NOW - 150 * MIN, NOW - 45 * MIN]
+        periods = {
+            PAST: [PAST[0], NOW - 150 * MIN],
+            EARLIER: [EARLIER[0]],
+            (NOW - 100 * MIN, NOW - 50 * MIN): [NOW - 100 * MIN],
+            (NOW - HOUR, NOW): [NOW - HOUR, NOW - 45 * MIN],
+        }
+        for period in [*periods, *reversed(periods)]:
+            window = await rig.source.read_aligned(["SP"], *period, align="last", index="union")
+            assert window.ts_ns.tolist() == periods[period]
+            held = max(ts for ts in rig.archive.changes["SP"] if ts <= period[0])
+            assert window.arrays["SP"][0] == value_at(held)
+
+    async def test_that_changed_during_an_outage(self, rig):
+        rig.archive.changes["SP"] = [NOW - 50 * HOUR]
+        await rig.send("SP", NOW - 50 * HOUR, frame="initial")
+        await rig.disconnect("SP")
+        rig.clock.advance(10 * MIN)
+        rig.archive.changes["SP"].append(NOW + 5 * MIN)
+        rig.clock.advance(10 * MIN)
+        rig.archive.changes["SP"].append(NOW + 15 * MIN)
+        await rig.send("SP", NOW + 15 * MIN)
+        for t0 in (NOW + 10 * MIN, NOW - HOUR):  # the first begins inside the outage
+            window = await rig.source.read_aligned(["SP"], t0, rig.clock.now_ns(), align="last", index="union")
+            changes = [ts for ts in rig.archive.changes["SP"] if ts > t0]
+            assert window.ts_ns.tolist() == [t0, *changes]
+            held = max(ts for ts in rig.archive.changes["SP"] if ts <= t0)
+            assert window.arrays["SP"].tolist() == [value_at(ts) for ts in (held, *changes)]
+
+    async def test_in_an_archive_that_cannot_look_back(self, rig):
+        fetch = rig.archive.fetch_window
+
+        async def window_only(pv, *args, include_last_before=False, **kwargs):
+            if include_last_before:
+                raise LastBeforeNotSupported("polled")
+            return await fetch(pv, *args, **kwargs)
+
+        rig.source._fetch_window = window_only
+        assert await rig.read(*PAST) == expected(*PAST)
+
+
+async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period():
+    """A live formula gets what the ring keeps, and does not read again on every update."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 200)
+    rig.buffer.pin(["P"], holder="table")
+    await rig.live(seconds=100)
+    for _ in range(3):
+        assert await rig.read(*PAST) == expected(*PAST)
+    rig.reads()
+    for _ in range(5):
+        await rig.live()
+        await rig.read_to_now(PAST[0])
+    assert rig.reads() == 0
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_any_order_of_requests_outages_and_faults(seed):
+    """Every curve is whole up to what the archive cannot have yet, or the request is an error."""
+    rng = random.Random(seed)
+    rig = Rig(max_points=rng.choice([60, 300, 100_000]), lag_ns=rng.choice([0, 20]) * S)
+    names = ["A", "B", "C"]
+    sp = NOW - 60 * HOUR
+    rig.archive.changes["SP"] = [sp]
+    down: set[str] = set()
+    fetch = rig.archive.fetch_window
+
+    async def slow(pv, *args, **kwargs):
+        for _ in range(rng.randrange(4)):
+            await asyncio.sleep(0)
+        return await fetch(pv, *args, **kwargs)
+
+    rig.source._fetch_window = slow
+    fixed = 0
+
+    async def one():
+        nonlocal fixed
+        pvs = [*rng.sample(names, rng.randint(1, 3)), "SP"]
+        now = rig.clock.now_ns()
+        t0 = now - rng.randint(3, 400) * MIN
+        follows = rng.random() < 0.5
+        t1 = now if follows else rng.randint(t0, now - 2 * MIN)
+        live = follows and rng.random() < 0.5
+        try:
+            window = await rig.source.read_aligned(pvs, t0, t1, align="last", index="union", live=live)
+        except HistoryUnavailable:
+            return
+        # A formula that follows now may lack what a lost connection has not delivered yet.
+        t1 = now - 4 * MIN if follows else t1
+        if (live and rig.buffer.max_points < 1000) or (follows and rig.archive.lag_ns) or t1 < t0:
+            return
+        ts = [t for t in window.ts_ns.tolist() if t <= t1]
+        for pv in pvs:
+            values = window.arrays[pv].tolist()[: len(ts)]
+            assert values == [value_at(sp if pv == "SP" else t) for t in ts], (pv, now - t0, now - t1, follows, live)
+        assert ts == sorted({t0, *expected(t0, t1)}), (now - t0, now - t1, follows, live)
+        fixed += 1
+
+    for _ in range(150):
+        rig.archive.fails = rng.random() < 0.1
+        await asyncio.gather(*(one() for _ in range(rng.randint(1, 4))))
+        for pv in names:
+            if pv not in down and rng.random() < 0.05:
+                down.add(pv)
+                await rig.disconnect(pv)
+        up = [pv for pv in names if pv not in down or rng.random() < 0.2]
+        down -= set(up)
+        if up:
+            await rig.live(*up, seconds=rng.choice([10, 30, 300]))
+        else:
+            rig.clock.advance(MIN)
+    assert fixed > 50
+
+    # Whatever state that left behind: a live formula settles and reads the archive no more.
+    # In a full ring an outage gets older until the ring no longer reaches back to it: one read more.
+    rig.archive.fails = False
+    await rig.live(*names, seconds=70)
+    t0 = rig.clock.now_ns() - 5 * HOUR
+    pvs = [*names, "SP"]
+    for update in range(40):
+        await rig.live(*names)
+        if update == 10:
+            rig.reads()
+        now = rig.clock.now_ns()
+        window = await rig.source.read_aligned(pvs, t0, now, align="last", index="union", live=True)
+        if rig.buffer.max_points > 1000 and not rig.archive.lag_ns and update >= 10:
+            assert window.ts_ns.tolist() == expected(t0, now)
+            for pv in names:
+                assert window.arrays[pv].tolist() == [value_at(ts) for ts in expected(t0, now)]
+    assert rig.reads() <= (0 if rig.buffer.max_points > 1000 else len(names))

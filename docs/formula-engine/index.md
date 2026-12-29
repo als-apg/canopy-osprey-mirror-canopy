@@ -359,10 +359,10 @@ Determines which set of timestamps to evaluate the formula at.
 
 | Mode | Behavior |
 |------|----------|
-| `union` (default) | All unique timestamps from all input PVs |
+| `union` (default) | All unique timestamps from all input PVs, and `t0Ns` when every input has a value there |
 | `intersection` | Only timestamps present in every input PV |
 | `grid` | Regular cadence at `gridDtNs` intervals (requires `gridDtNs` > 0) |
-| `first_input` | Use the first PV's timestamps as the output index |
+| `first_input` | Use the first PV's timestamps as the output index, and `t0Ns` when every input has a value there |
 
 ## Error codes
 
@@ -373,6 +373,7 @@ Determines which set of timestamps to evaluate the formula at.
 | `formula_input_missing` | 422 | Referenced PV not found or has no data |
 | `formula_type_error` | 422 | Type mismatch during evaluation |
 | `formula_dimension_mismatch` | 422 | Array shape incompatibility between inputs |
+| `archiver_unavailable` | 503 | A `timeseries` needs archived samples that could not be read. No partial result is sent; try again |
 | `formula_eval_timeout` | 504 | Computation exceeded time limit |
 | `formula_circular_reference` | 400 | Cyclic dependency detected |
 | `invalid_spec` | 400 | A server-side limit is exceeded, e.g. more vector inputs than `MAX_VECTOR_INPUTS` |

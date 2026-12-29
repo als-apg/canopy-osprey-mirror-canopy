@@ -51,12 +51,25 @@ class AlignmentService:
         index: IndexMode | str = "union",
         grid_dt_ns: int | None = None,
         pre_window_samples: dict[str, StoredSample | None] | None = None,
+        from_start: bool = False,
     ) -> AlignedResult:
-        """Produce aligned arrays from raw sliced samples."""
+        """Produce aligned arrays from raw sliced samples.
+
+        With ``from_start`` a ``union`` or ``first_input`` index begins at ``t0_ns``
+        when every PV has a value there: a sample at that time or the one before it.
+        """
         index_ts = self._compute_index(raw_slices, t0_ns, t1_ns, index=index, grid_dt_ns=grid_dt_ns)
 
         if pre_window_samples is None:
             pre_window_samples = {}
+
+        if (
+            from_start
+            and index in ("union", "first_input")
+            and (index_ts.size == 0 or index_ts[0] > t0_ns)
+            and all(pre_window_samples.get(pv) or (s and s[0].ts_ns == t0_ns) for pv, s in raw_slices.items())
+        ):
+            index_ts = np.concatenate([np.array([t0_ns], dtype=np.int64), index_ts])
 
         arrays: dict[str, np.ndarray] = {}
         severities: dict[str, np.ndarray] = {}

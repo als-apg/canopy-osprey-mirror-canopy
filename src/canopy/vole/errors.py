@@ -14,6 +14,17 @@ class PVNotBuffered(VoleError):
         self.pvs: list[str] = pvs or []
 
 
+class HistoryUnavailable(VoleError):
+    """The archive holds a part of a period and could not be read.
+
+    Raised in place of an answer that would lack that part. It has the code of an
+    archiver that is down, so a client and a live formula try again.
+    """
+
+    status_code = 503
+    error_code = ErrorCode.ARCHIVER_UNAVAILABLE
+
+
 class BufferAtCapacity(VoleError):
     status_code = 503
     error_code = ErrorCode.BUFFER_AT_CAPACITY
