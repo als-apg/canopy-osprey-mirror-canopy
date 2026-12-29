@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from canopy.main import app
 from tests.conftest import READ_HEADERS
-from canopy.core.errors import ErrorCode, ModuleUnavailable
+from canopy.core.errors import ErrorCode, BadRequest, ModuleUnavailable
 from canopy.vole.errors import HistoryUnavailable
 from canopy.contracts.sample import AlarmSeverity
 from canopy.vole.buffer.ring import MAX_GAPS, BYTES_PER_SAMPLE, PerPVRing, StoredSample
@@ -155,6 +155,31 @@ class TestAFailedRead:
         rig.source._fetch_window = fetch_window_of_the_deployment
         await rig.live(seconds=30)
         assert await rig.read_to_now(NOW - HOUR) == expected(NOW + STEP, rig.clock.now_ns())
+
+    async def test_that_was_refused_has_the_code_of_the_refusal(self, rig):
+        """A period with too many samples: the same request would fail again, a shorter one may not."""
+        fetch = rig.archive.fetch_window
+
+        async def two_hours_at_most(pv, t0_ns, t1_ns, **kwargs):
+            samples = await fetch(pv, t0_ns, t1_ns, **kwargs)
+            if t1_ns - t0_ns > 2 * HOUR:
+                raise BadRequest("too many samples; narrow the range")
+            return samples
+
+        rig.source._fetch_window = two_hours_at_most
+        for period in ((NOW - 9 * HOUR, NOW - 6 * HOUR), (NOW - 4 * HOUR, NOW)):
+            with pytest.raises(HistoryUnavailable, match="P could not be read: too many samples") as raised:
+                await rig.read(*period)
+            assert (raised.value.status_code, raised.value.error_code) == (400, ErrorCode.BAD_REQUEST)
+        now = rig.clock.now_ns()
+        assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
+        rig.reads()
+        for _ in range(5):  # a live formula does not ask on every update, also for the part that is missing now
+            await rig.live()
+            with pytest.raises(HistoryUnavailable) as raised:
+                await rig.read_to_now(rig.clock.now_ns() - 5 * HOUR)
+            assert raised.value.status_code == 400
+        assert rig.reads() == 1
 
     async def test_that_nobody_foresaw_is_an_error_as_well(self, rig):
         async def broken(pv, *args, **kwargs):

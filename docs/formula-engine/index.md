@@ -373,7 +373,7 @@ Determines which set of timestamps to evaluate the formula at.
 | `formula_input_missing` | 422 | Referenced PV not found or has no data |
 | `formula_type_error` | 422 | Type mismatch during evaluation |
 | `formula_dimension_mismatch` | 422 | Array shape incompatibility between inputs |
-| `archiver_unavailable` | 503 | A `timeseries` needs archived samples that could not be read. No partial result is sent; try again |
+| `archiver_unavailable` | 503 | A `timeseries` needs archived samples that could not be read. No partial result is sent; try again. If the archive refused the request, the status and code are those of the refusal |
 | `formula_eval_timeout` | 504 | Computation exceeded time limit |
 | `formula_circular_reference` | 400 | Cyclic dependency detected |
 | `invalid_spec` | 400 | A server-side limit is exceeded, e.g. more vector inputs than `MAX_VECTOR_INPUTS` |

@@ -298,7 +298,7 @@ class VoleDataSource:
             if self._buffer.is_provisioned(canonical) or self._buffer.deferral(canonical, now) is not None:
                 return
             try:
-                read = await self._fetch(pv, [(0, now)], now)
+                read = await self._fetch(pv, [(0, now)], now, span_ns=now)
             except HistoryUnavailable:
                 read = None
             stored = read is None or await self._store(pv, read[0], now)
@@ -362,8 +362,10 @@ class VoleDataSource:
             history_id = buffer.history_id(canonical)
             no_room = deferral is not None and deferral.reason == "no_room"
             if deferral is not None:
-                if deferral.reason == "failed" and to_present:
-                    raise HistoryUnavailable(deferral.detail)
+                # Another try with a shorter period may not be refused.
+                refused = deferral.reason == "refused" and end_ns - t0_ns >= deferral.span_ns
+                if to_present and (deferral.reason == "failed" or refused):
+                    raise HistoryUnavailable(deferral.detail, refusal=deferral.refusal)
                 if deferral.reason == "not_archived" or (no_room and (live or history_id is None)):
                     return None
 
@@ -383,7 +385,7 @@ class VoleDataSource:
                 (parts[0][0] > t0_ns or before.source == "live") and buffer.value_before(canonical, t0_ns) is not None
             )
 
-            read = await self._fetch(pv, parts, now, start_ns=t0_ns)
+            read = await self._fetch(pv, parts, now, start_ns=t0_ns, span_ns=end_ns - t0_ns if to_present else None)
             if read is None:
                 return None
             samples, parts = read
@@ -405,14 +407,15 @@ class VoleDataSource:
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
     async def _fetch(
-        self, pv: str, parts: list[Period], now_ns: int, *, start_ns: int | None = None
+        self, pv: str, parts: list[Period], now_ns: int, *, start_ns: int | None = None, span_ns: int | None = None
     ) -> tuple[list[Sample], list[Period]] | None:
         """Read periods of ``pv`` from Mole: the samples, and the periods they answer for.
 
         A part that begins at ``start_ns`` also gets the last sample before it. The
         archive has nothing between the two, so the part then begins at that sample.
         None when ``pv`` is not archived. ``HistoryUnavailable`` when the archive
-        could not be read. Both are remembered for ``provision_retry_s``.
+        could not be read. Both are remembered for ``provision_retry_s``, a refusal
+        only when ``span_ns`` says how long the period up to now is.
         """
         assert self._fetch_window is not None
         canonical = strip_protocol_prefix(pv)
@@ -431,11 +434,16 @@ class VoleDataSource:
                 return None
             reason = exc.detail if isinstance(exc, CanopyError) else type(exc).__name__
             detail = f"The archived samples of {pv} could not be read: {reason}"
-            self._buffer.defer_provision(canonical, Deferral(retry_ns, "failed", detail))
             logger.warning("%s", detail, exc_info=not isinstance(exc, CanopyError))
+            if isinstance(exc, CanopyError) and 400 <= exc.status_code < 500:
+                refusal = (exc.status_code, exc.error_code)
+                if span_ns is not None:
+                    self._buffer.defer_provision(canonical, Deferral(retry_ns, "refused", detail, refusal, span_ns))
+                raise HistoryUnavailable(detail, refusal=refusal) from exc
+            self._buffer.defer_provision(canonical, Deferral(retry_ns, "failed", detail))
             raise HistoryUnavailable(detail) from exc
         deferral = self._buffer.deferral(canonical, now_ns)
-        if deferral is not None and deferral.reason == "failed":
+        if deferral is not None and deferral.reason in ("failed", "refused"):
             self._buffer.end_deferral(canonical)  # the archive answers again
         return samples, answered
 

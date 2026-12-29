@@ -4,6 +4,7 @@ import sys
 import bisect
 from typing import Literal, NamedTuple
 
+from canopy.core.errors import ErrorCode
 from canopy.contracts.sample import AlarmSeverity
 
 
@@ -117,8 +118,11 @@ class Deferral(NamedTuple):
     """Why, and until when, the archive is not asked for a PV again."""
 
     until_ns: int
-    reason: Literal["failed", "not_archived", "no_room"]
+    reason: Literal["failed", "refused", "not_archived", "no_room"]
     detail: str = ""
+    #: Of a refused read: the status and code of the refusal, and how long the period was.
+    refusal: tuple[int, ErrorCode] | None = None
+    span_ns: int = 0
 
 
 class PerPVRing:
