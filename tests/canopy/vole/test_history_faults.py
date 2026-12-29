@@ -992,6 +992,23 @@ async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period(
     assert rig.reads() == 0
 
 
+async def test_a_live_sample_that_evicts_its_own_channel_is_not_kept():
+    """Its subscription is released: a new ring with only this sample would count as fed from then on."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 30)
+    released: list[str] = []
+
+    async def release(pvs):
+        released.extend(pvs)
+
+    rig.buffer._eviction._on_evict = release
+    await rig.live(seconds=320)
+    assert released == ["P"]
+    assert rig.buffer.ring_count("P") == 0
+    rig.clock.advance(5 * MIN)
+    now = rig.clock.now_ns()
+    assert await rig.read(now - 4 * MIN, now) == expected(now - 4 * MIN, now)
+
+
 @pytest.mark.parametrize("live", [False, True])
 async def test_a_channel_without_room_is_an_error_and_no_empty_curve(rig, live):
     """Eviction dropped B's ring; a readout creates it again while the archive is read for A."""

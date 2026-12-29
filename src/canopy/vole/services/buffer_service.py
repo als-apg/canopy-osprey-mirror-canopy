@@ -67,11 +67,13 @@ class BufferService:
 
         Under unrelievable memory pressure an append to an unpinned ring is
         refused; a pinned ring (bounded by its own ceiling, shrunk by eviction)
-        keeps ingesting, since its subscription is the reason it is pinned.
+        keeps ingesting, since its subscription is the reason it is pinned. An
+        append that evicts its own ring is refused as well: the subscription is
+        released, and a new ring with this one sample would look like a live-fed one.
         """
         if self._eviction.under_pressure():
-            await self._eviction.evict_lru()
-            if self._eviction.under_pressure() and not self._store.is_pinned(pv):
+            dropped = await self._eviction.evict_lru()
+            if pv in dropped or (self._eviction.under_pressure() and not self._store.is_pinned(pv)):
                 raise BufferAtCapacity(f"Global memory ceiling exceeded; cannot append to {pv}")
 
         ring = self._store.get_or_create(pv)

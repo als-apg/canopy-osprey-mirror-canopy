@@ -16,7 +16,7 @@ import pytest
 
 from canopy.core.clock import FakeClock
 from canopy.vole.config import VoleConfig
-from canopy.vole.errors import PVNotBuffered
+from canopy.vole.errors import PVNotBuffered, BufferAtCapacity
 from canopy.vole.adapter import VoleDataSource
 from canopy.contracts.sample import Sample, AlarmSeverity
 from canopy.vole.buffer.ring import BYTES_PER_SAMPLE
@@ -515,5 +515,6 @@ class TestPinnedMemoryBound:
         assert scans == 0
 
         service.unpin("t")  # A and B become droppable: the next pass runs again
-        await service.append("A", _sample(30 * S), recv_ns=30)
+        with pytest.raises(BufferAtCapacity):  # it drops A itself
+            await service.append("A", _sample(30 * S), recv_ns=30)
         assert store.total_bytes <= config.global_bytes_max

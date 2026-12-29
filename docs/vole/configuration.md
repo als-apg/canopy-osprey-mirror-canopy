@@ -57,4 +57,4 @@ When total buffer memory exceeds `GLOBAL_BYTES_MAX`:
 
 Eviction removes entire rings, not individual samples. A single eviction pass continues until total memory drops below the ceiling.
 
-If memory pressure persists after eviction (e.g., a single ring exceeds the ceiling), the `append` operation raises `BufferAtCapacity`. In practice this only occurs if `GLOBAL_BYTES_MAX` is set lower than one full ring's memory usage.
+If memory pressure persists after eviction (e.g., a single ring exceeds the ceiling), the `append` operation raises `BufferAtCapacity`. In practice this only occurs if `GLOBAL_BYTES_MAX` is set lower than one full ring's memory usage. An `append` whose own ring was evicted to make room raises it too: that PV is no longer subscribed.
