@@ -31,7 +31,7 @@ When the Formula Engine evaluates a formula referencing a PV that Vole doesn't h
 This happens transparently on first access. A later evaluation is answered from the in-memory buffer as far as the buffer holds its period. The rest is read from Mole:
 
 - **A period in the past** is read for that evaluation only. The buffer does not keep it, so it takes no memory from other PVs.
-- **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update. If the first live value arrives after that read, the time between the two is read as well, once, a minute after the first read. Until then the curve lacks it.
+- **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update. If the first live value arrives after that read, the time between the two is read as well, once, a minute after the first read. Until then the curve lacks it. If the IOC's clock is more than a minute ahead, that time is read once a minute until the server's clock has caught up.
 
 A live formula (`t1Ns` = 0) reaches back no further than the PV's ring does (`max_points` samples). A request with a fixed end is answered for its whole period.
 
