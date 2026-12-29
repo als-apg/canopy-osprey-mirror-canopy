@@ -1053,6 +1053,27 @@ async def test_a_ring_dropped_during_the_read_is_not_filled(rig, has_ring):
     assert rig.subscribed == ["P"]
 
 
+async def test_a_connection_that_comes_back_while_an_earlier_part_is_read(rig):
+    """The part read ends long before the outage: the outage is still to be read."""
+    await rig.read_to_now(NOW - HOUR)
+    await rig.live()
+    await rig.buffer.drop("P")
+    await rig.disconnect()
+    await rig.read(NOW - HOUR, rig.clock.now_ns())
+    rig.clock.advance(90 * S)
+
+    async def back():
+        rig.clock.advance(90 * S)
+        await rig.live()
+
+    _while_read(rig, back)
+    await rig.read_to_now(NOW - 2 * HOUR)
+    for live in (True, False):
+        now = rig.clock.now_ns()
+        assert await rig.read(NOW - 2 * HOUR, now, live=live) == expected(NOW - 2 * HOUR, now)
+        await rig.live()
+
+
 async def test_a_live_sample_that_evicts_its_own_channel_is_not_kept():
     """Its subscription is released: a new ring with only this sample would count as fed from then on."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 30)
