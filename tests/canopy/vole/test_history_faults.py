@@ -992,6 +992,21 @@ async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period(
     assert rig.reads() == 0
 
 
+async def test_a_readout_that_opens_while_history_is_stored_does_not_make_it_count_as_whole():
+    """P's ring keeps 60 of the samples read. Storing them evicts Q, and a readout of P opens meanwhile."""
+    rig = Rig(max_points=60, global_bytes_max=BYTES_PER_SAMPLE * 100)
+
+    async def open_readout(pvs):
+        await rig.buffer.seed("P", [], max_points=1)
+
+    rig.buffer._eviction._on_evict = open_readout
+    await rig.live("Q", seconds=500)
+    now = rig.clock.now_ns()
+    await rig.read_to_now(now - HOUR)
+    assert rig.buffer.ring_count("Q") == 0
+    assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
+
+
 async def test_a_live_sample_that_evicts_its_own_channel_is_not_kept():
     """Its subscription is released: a new ring with only this sample would count as fed from then on."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 30)

@@ -463,6 +463,7 @@ class VoleDataSource:
         max_points = self._buffer.max_points if grow else None
         if grow:
             self._buffer.ensure_capacity(canonical, max_points)
+            self._buffer.expect_history(canonical)
         stored = await self._buffer.seed(canonical, samples, max_points=max_points)
         size = self._buffer.ring_max_points(canonical)
         if size is None or (grow and size < self._buffer.max_points):

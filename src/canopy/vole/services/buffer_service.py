@@ -96,7 +96,7 @@ class BufferService:
         """Bulk insert historical samples; returns count actually stored."""
         ring = self._store.get_or_create(pv, max_points=max_points)
         if not samples:
-            return ring.seed([], self._clock.now_ns())
+            return 0
         if max_points is not None:
             ring.update_ceilings(max_points=max_points)
 
@@ -162,6 +162,11 @@ class BufferService:
         """The same object as long as ``pv``'s ring loses no history but by trimming; None without a ring."""
         ring = self._store.get(pv)
         return ring.history_id if ring is not None else None
+
+    def expect_history(self, pv: str) -> None:
+        ring = self._store.get(pv)
+        if ring is not None:
+            ring.expect_history()
 
     def forget_apart(self, pv: str, parts: list[Period]) -> None:
         ring = self._store.get(pv)

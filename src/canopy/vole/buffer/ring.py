@@ -157,7 +157,7 @@ class PerPVRing:
         self._gap_from_ns: int | None = None
         self._gaps_read_at_ns: int = 0
         # How far back the samples, and those for gaps, still reach when retention
-        # trimmed some since the last seed: `mark_read` claims nothing older.
+        # trimmed some since `expect_history`: `mark_read` claims nothing older.
         self._trimmed_to_ns: int | None = None
         self._gaps_trimmed_to_ns: int | None = None
         # The time of the first of the newest samples whose clock was not set.
@@ -244,7 +244,6 @@ class PerPVRing:
         Samples whose ts_ns overlaps existing live data are discarded (live wins),
         except those in a gap of the live feed.
         """
-        self._trimmed_to_ns = self._gaps_trimmed_to_ns = None
         if not samples:
             return 0
 
@@ -359,6 +358,10 @@ class PerPVRing:
     def loaded(self) -> LoadedPeriod | None:
         """The period loaded from the archive, less what retention has trimmed since."""
         return self._loaded
+
+    def expect_history(self) -> None:
+        """What was read from the archive is stored next. `mark_read` then claims nothing trimmed from now on."""
+        self._trimmed_to_ns = self._gaps_trimmed_to_ns = None
 
     def forget_apart(self, parts: list[Period]) -> None:
         """Drop the archive samples of the loaded period when ``parts``, about to be stored, do not touch it.
