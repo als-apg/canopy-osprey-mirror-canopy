@@ -1007,6 +1007,19 @@ async def test_a_readout_that_opens_while_history_is_stored_does_not_make_it_cou
     assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
 
 
+async def test_channels_that_do_not_fit_together_are_not_read_on_every_update():
+    """Storing the history of one evicts the other: each is read at most once a minute."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)
+    for _ in range(60):
+        await rig.live("A", "B")
+        now = rig.clock.now_ns()
+        try:
+            await rig.source.read_aligned(["A", "B"], now - 10 * MIN, now, align="last", index="union", live=True)
+        except PVNotBuffered:
+            pass
+    assert len({t1 for _, _, t1 in rig.archive.reads}) <= 22
+
+
 def _while_read(rig: Rig, happens) -> None:
     """``happens`` once, while the archive answers the next request."""
     fetch = rig.archive.fetch_window

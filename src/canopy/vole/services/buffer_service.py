@@ -47,6 +47,8 @@ class BufferService:
         # whenever it grows past ``_retry_prune_at``.
         self._retry_after: dict[str, Deferral] = {}
         self._retry_prune_at = _RETRY_PRUNE_MIN
+        # When history up to now was last read for a ring to keep.
+        self._kept_at_ns: dict[str, int] = {}
 
     @property
     def max_points(self) -> int:
@@ -72,7 +74,7 @@ class BufferService:
         released, and a new ring with this one sample would look like a live-fed one.
         """
         if self._eviction.under_pressure():
-            dropped = await self._eviction.evict_lru()
+            dropped = await self._evict()
             if pv in dropped or (self._eviction.under_pressure() and not self._store.is_pinned(pv)):
                 raise BufferAtCapacity(f"Global memory ceiling exceeded; cannot append to {pv}")
 
@@ -107,12 +109,27 @@ class BufferService:
             count = ring.seed(stored_samples, now)
 
         if self._eviction.under_pressure():
-            await self._eviction.evict_lru()
+            await self._evict()
 
         return count
 
+    async def _evict(self) -> list[str]:
+        """Evict; a ring dropped soon after its history was read is not loaded again before ``provision_retry_s``.
+
+        Otherwise live formulas whose rings do not fit together would drop each
+        other's, and read the archive on every update.
+        """
+        dropped = await self._eviction.evict_lru()
+        now = self._clock.now_ns()
+        for pv in dropped:
+            retry_ns = self._kept_at_ns.pop(pv, 0) + self.provision_retry_ns
+            if now < retry_ns:
+                self.defer_provision(pv, Deferral(retry_ns, "no_room"))
+        return dropped
+
     async def drop(self, pv: str) -> None:
         """Remove a PV's ring entirely. Idempotent."""
+        self._kept_at_ns.pop(pv, None)
         self._store.drop(pv)
 
     # --- pins, capacity, provisioning ------------------------------------ #
@@ -163,7 +180,10 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.history_id if ring is not None else None
 
-    def expect_history(self, pv: str) -> None:
+    def expect_history(self, pv: str, *, now_ns: int | None) -> None:
+        """History is read next, for ``pv``'s ring to keep; ``now_ns`` when it reaches the present."""
+        if now_ns is not None:
+            self._kept_at_ns[pv] = now_ns
         ring = self._store.get(pv)
         if ring is not None:
             ring.expect_history()

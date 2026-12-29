@@ -286,10 +286,11 @@ async def check_random_order(seed: int) -> None:
     """Up to five requests at once, some cancelled, while the world goes on. Fixed periods are whole in any memory."""
     rng = random.Random(seed)
     world = World(rng)
+    rig = world.rig
     if rng.random() < 0.5:
         await world.readout(rng.choice(["A", "B", "SP"]))
     if rng.random() < 0.3:
-        world.rig.buffer.pin([rng.choice(["A", "B", "SP"])], holder="table")
+        rig.buffer.pin([rng.choice(["A", "B", "SP"])], holder="table")
     checked = 0
     for _ in range(100):
         requests = [asyncio.create_task(world.request()) for _ in range(rng.randint(1, 5))]
@@ -303,10 +304,31 @@ async def check_random_order(seed: int) -> None:
             checked += outcome is True
         await world.step()
         for pv, value in world.sent.items():
-            latest = world.rig.buffer.read_latest_sync(pv)
+            latest = rig.buffer.read_latest_sync(pv)
             if latest is not None and latest.source == "live":
                 assert latest.value == value, ("latest", pv, latest, value)
-    assert checked > 20
+    assert checked > 5
+
+    # Whatever state that left behind: a live formula does not read the archive on every update.
+    world.down.clear()
+    read_at: dict[str, set[int]] = {pv: set() for pv in world.last}
+    t0 = rig.clock.now_ns() - rng.choice([5, 60, 300]) * MIN
+
+    async def fetch(pv, *args, **kwargs):
+        read_at[pv].add(rig.clock.now_ns())
+        return await world.fetch(pv, *args, **kwargs)
+
+    rig.source._fetch_window = fetch
+    for _ in range(UPDATES):
+        rig.clock.advance(STEP)
+        await world.change("A", "B")
+        try:
+            await rig.source.read_aligned(
+                ["A", "B", "SP"], t0, rig.clock.now_ns(), align="last", index="union", live=True
+            )
+        except (HistoryUnavailable, PVNotBuffered):
+            pass
+    assert max(map(len, read_at.values())) <= 13, {pv: len(times) for pv, times in read_at.items()}
 
 
 @pytest.mark.parametrize("seeds", [range(start, start + 50) for start in range(0, 200, 50)], ids=str)

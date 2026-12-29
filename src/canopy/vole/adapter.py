@@ -385,7 +385,7 @@ class VoleDataSource:
                 # archive answers. Shielded: a ring that a cancelled request leaves behind counts on the feed.
                 buffer.ensure_capacity(canonical, buffer.max_points)
                 buffer.touch(canonical, now)
-                buffer.expect_history(canonical)
+                buffer.expect_history(canonical, now_ns=now if to_present else None)
                 history_id = buffer.history_id(canonical)
                 if not buffer.is_provisioned(canonical):
                     await asyncio.shield(self._subscribe([pv]))
