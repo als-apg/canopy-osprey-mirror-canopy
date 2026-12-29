@@ -572,6 +572,38 @@ async def test_an_archive_without_a_sample_is_read_once(monkeypatch, looks_back)
     assert rig.reads() == 1
 
 
+@pytest.mark.parametrize("seconds", [20, 50, 100])
+@pytest.mark.parametrize("readout", [False, True])
+async def test_what_arrives_while_the_archive_answers_is_kept(rig, seconds, readout):
+    """The archive takes long for the second channel; the broker sends only what is subscribed."""
+    subscribed: list[str] = []
+
+    async def subscribe(pvs):
+        for pv in pvs:
+            if pv not in subscribed:
+                subscribed.append(pv)
+                await rig.send(pv, rig.clock.now_ns(), frame="initial")
+
+    fetch = rig.archive.fetch_window
+
+    async def slow(pv, *args, **kwargs):
+        samples = await fetch(pv, *args, **kwargs)
+        if pv == "B":
+            await rig.live(*subscribed, seconds=seconds)
+        return samples
+
+    rig.source._subscribe_live = subscribe
+    rig.source._fetch_window = slow
+    if readout:
+        await rig.buffer.seed("B", [], max_points=1)
+        await subscribe(["B"])
+    await rig.source.read_aligned(["A", "B"], NOW - HOUR, NOW, align="last", index="union", live=True)
+    await rig.live(*subscribed, seconds=300)
+    for pv in ("A", "B"):
+        assert await rig.read_to_now(NOW - HOUR, pv) == expected(NOW - HOUR, rig.clock.now_ns())
+    assert rig.reads() == 2
+
+
 class TestAChannelThatRarelyChanges:
     async def test_has_the_value_from_before_the_period(self, rig):
         """Readback minus setpoint, with a setpoint that last changed two days earlier."""

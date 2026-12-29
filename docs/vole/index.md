@@ -24,8 +24,8 @@ Key properties:
 
 When the Formula Engine evaluates a formula referencing a PV that Vole doesn't have buffered, Vole automatically provisions it:
 
-1. **Seed** — Fetches historical data from Mole for the requested time window and loads it into a new ring buffer
-2. **Subscribe** — Registers with Hare for live updates so future samples arrive automatically
+1. **Subscribe** — Registers with Hare for live updates so future samples arrive automatically
+2. **Seed** — Fetches historical data from Mole for the requested time window and loads it into the PV's ring buffer. What arrives live meanwhile is kept
 3. **Serve** — The PV is now available for all subsequent formula evaluations
 
 This happens transparently on first access. A later evaluation is answered from the in-memory buffer as far as the buffer holds its period. The rest is read from Mole:

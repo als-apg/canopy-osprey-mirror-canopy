@@ -140,24 +140,17 @@ class VoleDataSource:
 
         archived: dict[str, list[StoredSample]] = {}
         if self._can_provision():
-            to_subscribe: list[str] = []
             held = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
             reading = held is not None
             archived = held or {}
-            try:
-                for pv in dict.fromkeys(pvs):
-                    samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
-                    name = strip_protocol_prefix(pv)
-                    if samples is not None:
-                        archived[name] = samples
-                    elif reading and name not in archived:
-                        # Another request loaded it meanwhile, and the next one can replace that.
-                        archived[name] = self._held(name, t0_ns, t1_ns)
-            finally:
-                # Also when a read failed or the request was cancelled: a ring that was
-                # loaded counts on its live samples from then on.
-                if to_subscribe:
-                    await asyncio.shield(self._subscribe(to_subscribe))
+            for pv in dict.fromkeys(pvs):
+                samples = await self._load_history(pv, t0_ns, t1_ns, live=live)
+                name = strip_protocol_prefix(pv)
+                if samples is not None:
+                    archived[name] = samples
+                elif reading and name not in archived:
+                    # Another request loaded it meanwhile, and the next one can replace that.
+                    archived[name] = self._held(name, t0_ns, t1_ns)
         result = await self._buffer.read_aligned(
             canonical,
             t0_ns,
@@ -329,9 +322,7 @@ class VoleDataSource:
         held = self._buffer.held_samples(pv, t0_ns, t1_ns)
         return held if before is None else [before, *held]
 
-    async def _load_history(
-        self, pv: str, t0_ns: int, t1_ns: int, *, live: bool, to_subscribe: list[str]
-    ) -> list[StoredSample] | None:
+    async def _load_history(self, pv: str, t0_ns: int, t1_ns: int, *, live: bool) -> list[StoredSample] | None:
         """Read from Mole the parts of a period ``pv``'s ring lacks, and return the period's samples.
 
         The samples begin with the value that held at ``t0_ns``, when there is
@@ -375,9 +366,6 @@ class VoleDataSource:
                 # What a full ring would trim straight back out is not worth seeding.
                 and bool(buffer.missing_history(canonical, t0_ns, end_ns, now_ns=now, live=True))
             )
-            if keep and not buffer.is_provisioned(canonical):
-                to_subscribe.append(pv)
-
             # Copied before the read: the ring may be trimmed meanwhile.
             held = buffer.held_samples(canonical, t0_ns, end_ns)
             before = buffer.sample_before(canonical, t0_ns)
@@ -385,6 +373,13 @@ class VoleDataSource:
                 (parts[0][0] > t0_ns or before.source == "live") and buffer.value_before(canonical, t0_ns) is not None
             )
 
+            if keep:
+                # Before the read, so that the ring has what arrives while the archive answers. Shielded: a
+                # ring that a cancelled request leaves behind counts on its live samples.
+                if buffer.ring_max_points(canonical) is not None:
+                    buffer.ensure_capacity(canonical, buffer.max_points)
+                if not buffer.is_provisioned(canonical):
+                    await asyncio.shield(self._subscribe([pv]))
             read = await self._fetch(pv, parts, now, start_ns=t0_ns, span_ns=end_ns - t0_ns if to_present else None)
             if read is None:
                 return None
@@ -399,11 +394,6 @@ class VoleDataSource:
                 buffer.forget_apart(canonical, parts)
                 if await self._store(pv, samples, now, grow=True):
                     buffer.mark_read(canonical, parts, now_ns=now, to_present=to_present)
-                elif buffer.ring_max_points(canonical) is None and pv in to_subscribe:
-                    # Eviction dropped the ring and released its live ingest: do not
-                    # subscribe it straight back, which would rebuild the ring it just
-                    # dropped. The deferred retry provisions it once there is room.
-                    to_subscribe.remove(pv)
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
     async def _fetch(
