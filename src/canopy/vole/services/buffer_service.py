@@ -156,6 +156,11 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.loaded if ring is not None else None
 
+    def history_id(self, pv: str) -> object | None:
+        """The same object as long as ``pv``'s ring loses no history but by trimming; None without a ring."""
+        ring = self._store.get(pv)
+        return ring.history_id if ring is not None else None
+
     def forget_loaded(self, pv: str) -> None:
         ring = self._store.get(pv)
         if ring is not None:

@@ -82,6 +82,7 @@ class PerPVRing:
         self.provisioned: bool = False
         self.provision_retry_after_ns: int = 0
         self._loaded: LoadedPeriod | None = None
+        self.history_id: object = object()
         self._outages: list[tuple[int, int]] = []
         self._open_outage_since_ns: int | None = None
 
@@ -308,6 +309,7 @@ class PerPVRing:
     def clear(self) -> None:
         self._samples.clear()
         self._loaded = None
+        self.history_id = object()
 
     def update_ceilings(self, *, max_points: int | None = None) -> None:
         if max_points is not None:
@@ -328,6 +330,7 @@ class PerPVRing:
         self._enforce_retention()
         self.provisioned = False
         self._loaded = None
+        self.history_id = object()
         return before - len(self._samples)
 
     def _enforce_retention(self) -> None:

@@ -136,6 +136,7 @@ class VoleDataSource:
         archived: dict[str, list[StoredSample]] = {}
         if self._can_provision():
             to_subscribe: list[str] = []
+            archived = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
             for pv in dict.fromkeys(pvs):
                 samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
                 if samples is not None:
@@ -280,6 +281,29 @@ class VoleDataSource:
         if stored:
             await self._subscribe([pv])
 
+    def _held_before_reading(
+        self, pvs: list[str], t0_ns: int, t1_ns: int, *, live: bool
+    ) -> dict[str, list[StoredSample]]:
+        """The samples of the PVs whose rings hold the whole period, when another PV has to be read first.
+
+        Another request can replace the history in a ring while this one waits
+        for the archive, so what the ring holds now is copied before the wait.
+        """
+        to_present = t1_ns >= self._now_ns() - ARCHIVE_LAG_NS
+        whole = [
+            pv
+            for pv in dict.fromkeys(pvs)
+            if not self._buffer.missing_history(pv, t0_ns, t1_ns, to_present=to_present, live=live)
+        ]
+        if len(whole) == len(set(pvs)):
+            return {}
+        copies: dict[str, list[StoredSample]] = {}
+        for pv in whole:
+            before = self._buffer.last_at_or_before(pv, t0_ns - 1)
+            held = self._buffer.held_samples(pv, t0_ns, t1_ns)
+            copies[pv] = held if before is None else [before, *held]
+        return copies
+
     async def _load_history(
         self, pv: str, t0_ns: int, t1_ns: int, *, live: bool, to_subscribe: list[str]
     ) -> list[StoredSample] | None:
@@ -307,8 +331,8 @@ class VoleDataSource:
             if not parts or now < buffer.provision_retry_after_ns(canonical):
                 return None
 
-            loaded = buffer.loaded_period(canonical)
-            keep = (to_present or loaded is None) and bool(
+            history_id = buffer.history_id(canonical)
+            keep = (to_present or buffer.loaded_period(canonical) is None) and bool(
                 # What a full ring would trim straight back out is not worth seeding.
                 buffer.missing_history(canonical, t0_ns, end_ns, to_present=to_present, live=True)
             )
@@ -326,7 +350,10 @@ class VoleDataSource:
             if samples is None:
                 return None
 
-            if keep and buffer.loaded_period(canonical) == loaded:
+            # The ring's history can only have been trimmed during the read, or lost
+            # with the ring. Trimmed is fine: the loaded period is taken as it is now.
+            if keep and history_id in (None, buffer.history_id(canonical)):
+                loaded = buffer.loaded_period(canonical)
                 if loaded is not None and t0_ns > loaded.to_ns + 1 and not loaded.joins_live:
                     # The new period does not touch the loaded one. One ring holds one
                     # period: a hole between two would read as a value that never changed.
@@ -341,6 +368,8 @@ class VoleDataSource:
                     return None
                 from_ns = t0_ns if loaded is None else min(t0_ns, loaded.from_ns)
                 to_ns = max(min(end_ns, now - ARCHIVE_LAG_NS), from_ns - 1)
+                if loaded is not None and parts[-1][1] <= loaded.to_ns:
+                    to_ns = loaded.to_ns  # only earlier samples were read
                 buffer.mark_provisioned(canonical, LoadedPeriod(from_ns, to_ns, joins_live=to_present))
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 

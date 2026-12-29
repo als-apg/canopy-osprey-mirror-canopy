@@ -7,6 +7,7 @@ for that request only, and a live formula does not read again on every update.
 
 from __future__ import annotations
 
+import random
 import asyncio
 
 import pytest
@@ -15,6 +16,7 @@ from canopy.core.clock import FakeClock
 from canopy.vole.config import VoleConfig
 from canopy.vole.errors import PVNotBuffered
 from canopy.vole.adapter import VoleDataSource
+from canopy.core.decimation import uniform_time_decimate
 from canopy.contracts.sample import Sample, AlarmSeverity
 from canopy.vole.buffer.ring import BYTES_PER_SAMPLE
 from canopy.contracts.formula import FormulaSpec
@@ -81,13 +83,14 @@ class _Rig:
     async def _subscribe(self, pvs: list[str]) -> None:
         self.subscribed.extend(pvs)
 
-    async def live(self, pv: str = "P", *, seconds: int = 10) -> None:
-        """Let ``seconds`` pass, with one live sample every ``STEP``."""
+    async def live(self, *pvs: str, seconds: int = 10) -> None:
+        """Let ``seconds`` pass, with one live sample of each channel (``P``) every ``STEP``."""
         for _ in range(seconds * S // STEP):
             self.clock.advance(STEP)
             ts = self.clock.now_ns()
             sample = Sample(ts_ns=ts, value=_value(ts), severity=AlarmSeverity.NO_ALARM, source="live")
-            await self.buffer.append(pv, sample, recv_ns=ts)
+            for pv in pvs or ("P",):
+                await self.buffer.append(pv, sample, recv_ns=ts)
 
     async def read(self, t0_ns: int, t1_ns: int, pv: str = "P", *, live: bool = False) -> list[int]:
         window = await self.source.read_aligned([pv], t0_ns, t1_ns, align="last", index="union", live=live)
@@ -193,6 +196,22 @@ class TestASecondPeriod:
         period = (NOW - 30 * MIN, NOW + MIN)
         assert await rig.read(*period) == _expected(*period)
 
+    async def test_after_a_running_live_formula_was_widened(self):
+        """The widening reads the earlier samples only; the seam to the live feed is still not known to be archived."""
+        rig = _Rig(lag_ns=20 * S)
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=600)
+        await rig.read_to_now(NOW - 3 * HOUR)
+        period = (NOW - 30 * MIN, NOW + MIN)
+        assert await rig.read(*period) == _expected(*period)
+
+    async def test_after_a_widening_while_the_channel_sent_nothing(self, rig):
+        await rig.read_to_now(NOW - HOUR)
+        rig.clock.advance(HOUR)
+        await rig.read_to_now(NOW - 3 * HOUR)
+        period = (NOW + 10 * MIN, NOW + 40 * MIN)
+        assert await rig.read(*period) == _expected(*period)
+
     async def test_waits_after_a_refused_read(self, rig):
         await rig.read(*FIRST)
         second = (NOW - 270 * MIN, NOW - 210 * MIN)
@@ -212,6 +231,79 @@ class TestASecondPeriod:
         assert (await rig.source.read_latest("P")).value == _value(NOW)
         assert rig.buffer.ring_count("P") == 1
         assert await rig.read(*FIRST) == _expected(*FIRST)
+
+
+class TestRequestsAtTheSameTime:
+    """A formula of several channels waits for each of them while other requests change the rings."""
+
+    @pytest.mark.parametrize("order", [["A", "B"], ["B", "A"]])
+    async def test_a_ring_replaced_during_another_channels_read(self, rig, order):
+        """A live formula drops A's period in the past while the first request still reads B."""
+        await rig.read(*FIRST, "A")
+        reading, go_on = asyncio.Event(), asyncio.Event()
+        fetch = rig.archive.fetch_window
+
+        async def slow_b(pv, *args, **kwargs):
+            if pv == "B":
+                reading.set()
+                await go_on.wait()
+            return await fetch(pv, *args, **kwargs)
+
+        rig.source._fetch_window = slow_b
+        both = asyncio.create_task(rig.source.read_aligned(order, *FIRST, align="last", index="union"))
+        await reading.wait()
+        await rig.read_to_now(NOW - HOUR, "A")
+        go_on.set()
+        window = await both
+        for pv in order:
+            assert window.arrays[pv].tolist() == [_value(ts) for ts in _expected(*FIRST)]
+
+    async def test_a_ring_dropped_during_a_first_read_is_not_said_to_hold_it(self, rig):
+        """The ring that replaces it is loaded by the next request."""
+        await rig.live(seconds=600)
+        fetch = rig.archive.fetch_window
+
+        async def fetch_then_drop(pv, *args, **kwargs):
+            samples = await fetch(pv, *args, **kwargs)
+            await rig.buffer.drop(pv)
+            await rig.live(pv)
+            return samples
+
+        rig.source._fetch_window = fetch_then_drop
+        await rig.read_to_now(NOW - HOUR)
+        rig.source._fetch_window = fetch
+        assert await rig.read_to_now(NOW - HOUR) == _expected(NOW - HOUR, rig.clock.now_ns())
+
+    async def test_random_requests_are_all_whole(self):
+        """Live formulas, widened ones and fixed periods on three channels, many at once, with live samples between."""
+        rng = random.Random(7)
+        rig = _Rig(lag_ns=20 * S)
+        fetch = rig.archive.fetch_window
+
+        async def slow(pv, *args, **kwargs):
+            for _ in range(rng.randrange(4)):
+                await asyncio.sleep(0)
+            return await fetch(pv, *args, **kwargs)
+
+        rig.source._fetch_window = slow
+        names = ["A", "B", "C"]
+
+        async def one():
+            pvs = rng.sample(names, rng.randint(1, 3))
+            now = rig.clock.now_ns()
+            t0 = now - rng.randint(1, 600) * MIN
+            # A period that ends less than the archive's lag ago has its newest samples from the live feed only.
+            live = rng.random() < 0.4
+            t1 = now if live else rng.randint(t0, max(t0, now - 2 * MIN))
+            window = await rig.source.read_aligned(pvs, t0, t1, align="last", index="union", live=live)
+            if live:
+                return
+            for pv in pvs:
+                assert window.arrays[pv].tolist() == [_value(ts) for ts in _expected(t0, t1)], (pv, now - t0, now - t1)
+
+        for _ in range(60):
+            await asyncio.gather(*(one() for _ in range(rng.randint(1, 5))))
+            await rig.live(*(pv for pv in names if rig.buffer.ring_count(pv)), seconds=rng.choice([10, 30, 300]))
 
 
 class TestLiveUpdates:
@@ -306,6 +398,30 @@ class TestMemory:
             await rig.live()
             assert len(await rig.read_to_now(t0)) == 100
         assert rig.archive.reads == []
+
+    async def test_a_live_formula_on_a_ring_filled_by_a_period_in_the_past(self, monkeypatch):
+        """Mole thins to ``max_points``, so one long period fills the ring; a live sample lands during each read."""
+        rig = _Rig(max_points=1000)
+        monkeypatch.setattr("canopy.formula_engine.services.formula_service.time.time_ns", rig.clock.now_ns)
+        fetch = rig.archive.fetch_window
+
+        async def thinned(pv, t0_ns, t1_ns, *, max_points=None, **kwargs):
+            samples = await fetch(pv, t0_ns, t1_ns, **kwargs)
+            await rig.live()
+            return uniform_time_decimate(samples, max_points) if len(samples) > max_points else samples
+
+        rig.source._fetch_window = thinned
+        service = FormulaService(rig.source, Parser(), FormulaEngineConfig())
+        spec = FormulaSpec(kind="timeseries", expression="{x}", bindings={"x": "P"})
+        await service.evaluate(spec, t0_ns=NOW - 30 * HOUR, t1_ns=NOW - 6 * HOUR)
+        rig.archive.reads.clear()
+        t0 = NOW - HOUR
+        for _ in range(60):
+            await rig.live()
+            now = rig.clock.now_ns()
+            live = await service.evaluate(spec, t0_ns=t0, t1_ns=0)
+            assert live.timeseries.ts_ns == _expected(t0, now)
+        assert len(rig.archive.reads) == 1
 
     async def test_the_engine_tells_a_live_formula_from_a_single_request(self, monkeypatch):
         """Only an open end (``t1Ns=0``) is live: any other request is whole, however full the ring."""
