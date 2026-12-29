@@ -151,18 +151,10 @@ class EpicsArchiverApplianceAdapter:
         deterministic across Appliance versions. Callers that want the prior
         sample use `fetch_last_before`.
         """
-        params = {
-            "pv": pv,
-            "from": _ns_to_iso(t0_ns),
-            "to": _ns_to_iso(t1_ns),
-            "donotchunk": "true",
-        }
-        response = await self._safe_get(f"{self._retrieval}/data/getData.json", params=params, pv=pv)
-        payload = self._parse_json(response)
-        if not isinstance(payload, list) or not payload:
-            return []
-        samples = self._parse_raw_block(payload[0])
-        return [s for s in samples if t0_ns <= s.ts_ns <= t1_ns]
+        # The wire is ms-precise: a floored `to` would drop the samples in the last sub-ms.
+        from_ms = t0_ns // _NS_PER_MS * _NS_PER_MS
+        to_ms = -(-t1_ns // _NS_PER_MS) * _NS_PER_MS
+        return [s for s in await self._query_samples(pv, from_ms, to_ms) if t0_ns <= s.ts_ns <= t1_ns]
 
     async def fetch_window_budgeted(
         self, pv: str, t0_ns: int, t1_ns: int, *, budget: int = SEED_SAMPLE_BUDGET, max_samples: int | None = None

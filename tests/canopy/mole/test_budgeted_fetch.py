@@ -281,6 +281,18 @@ class TestApplianceWindowSeams:
 
 
 @pytest.mark.parametrize("prepend_prior", [False, True], ids=["range-only", "prepends-prior"])
+async def test_a_plain_window_has_the_samples_of_its_last_sub_ms(appliance, httpx_mock: HTTPXMock, prepend_prior):
+    t0, t1 = T1 - 5 * MS + 400_000, T1 + 123_457
+    fake = _MsPreciseAppliance(_just_past_every_ms(t0 - 5 * MS, t1 + 5 * MS) + [t0, t1], prepend_prior=prepend_prior)
+    httpx_mock.add_callback(fake, url=GETDATA)
+
+    samples = await appliance.fetch_window("SIM:SEAM", t0, t1)
+
+    assert [s.ts_ns for s in samples] == [ts for ts in fake.ts.tolist() if t0 <= ts <= t1]
+    assert samples[-1].ts_ns == t1
+
+
+@pytest.mark.parametrize("prepend_prior", [False, True], ids=["range-only", "prepends-prior"])
 class TestApplianceLastBeforeSubMs:
     """``fetch_last_before`` is exact to the ns though the wire takes whole ms."""
 
