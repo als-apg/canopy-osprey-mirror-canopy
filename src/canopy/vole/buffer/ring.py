@@ -360,8 +360,15 @@ class PerPVRing:
         return self._loaded
 
     def expect_history(self) -> None:
-        """What was read from the archive is stored next. `mark_read` then claims nothing trimmed from now on."""
+        """The archive is read now and stored next. `mark_read` then claims nothing trimmed from now on."""
         self._trimmed_to_ns = self._gaps_trimmed_to_ns = None
+
+    def not_trimmed(self, parts: list[Period]) -> list[Period]:
+        """What of ``parts`` is not older than the samples retention left since `expect_history`."""
+        since_ns = self._trimmed_to_ns
+        if since_ns is None:
+            return parts
+        return [(max(from_ns, since_ns), to_ns) for from_ns, to_ns in parts if to_ns >= since_ns]
 
     def forget_apart(self, parts: list[Period]) -> None:
         """Drop the archive samples of the loaded period when ``parts``, about to be stored, do not touch it.

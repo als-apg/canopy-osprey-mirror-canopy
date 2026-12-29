@@ -168,6 +168,10 @@ class BufferService:
         if ring is not None:
             ring.expect_history()
 
+    def not_trimmed(self, pv: str, parts: list[Period]) -> list[Period]:
+        ring = self._store.get(pv)
+        return ring.not_trimmed(parts) if ring is not None else parts
+
     def forget_apart(self, pv: str, parts: list[Period]) -> None:
         ring = self._store.get(pv)
         if ring is not None:

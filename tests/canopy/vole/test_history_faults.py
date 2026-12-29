@@ -1007,6 +1007,34 @@ async def test_a_readout_that_opens_while_history_is_stored_does_not_make_it_cou
     assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
 
 
+def _while_read(rig: Rig, happens) -> None:
+    """``happens`` once, while the archive answers the next request."""
+    fetch = rig.archive.fetch_window
+
+    async def fetch_window(pv, *args, **kwargs):
+        rig.source._fetch_window = fetch
+        samples = await fetch(pv, *args, **kwargs)
+        await happens()
+        return samples
+
+    rig.source._fetch_window = fetch_window
+
+
+async def test_live_samples_trimmed_during_the_read_leave_no_hole():
+    """The ring fills up and loses an outage with all its samples: what is read no longer joins on."""
+    rig = Rig(max_points=60)
+    await rig.live(seconds=50)
+    await rig.disconnect()
+    rig.clock.advance(5 * MIN)
+    await rig.live(seconds=50)
+    await rig.read_to_now(NOW)
+    _while_read(rig, lambda: rig.live(seconds=250))
+    now = rig.clock.now_ns()
+    assert await rig.read(NOW - HOUR, now) == expected(NOW - HOUR, now)
+    now = rig.clock.now_ns()
+    assert await rig.read(NOW - HOUR, now) == expected(NOW - HOUR, now)
+
+
 async def test_a_live_sample_that_evicts_its_own_channel_is_not_kept():
     """Its subscription is released: a new ring with only this sample would count as fed from then on."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 30)

@@ -378,12 +378,16 @@ class VoleDataSource:
             )
 
             if keep:
-                # Before the read, so that the ring has what arrives while the archive answers. Shielded: a
-                # ring that a cancelled request leaves behind counts on its live samples.
+                # The ring and its live feed come before the read: the ring then has what arrives while the
+                # archive answers. Shielded: a ring that a cancelled request leaves behind counts on the feed.
                 if buffer.ring_max_points(canonical) is not None:
                     buffer.ensure_capacity(canonical, buffer.max_points)
+                buffer.expect_history(canonical)
                 if not buffer.is_provisioned(canonical):
                     await asyncio.shield(self._subscribe([pv]))
+                    if parts[-1][1] == now:
+                        now = end_ns = self._now_ns()
+                        parts[-1] = (parts[-1][0], now)
             read = await self._fetch(pv, parts, now, start_ns=t0_ns, span_ns=end_ns - t0_ns if to_present else None)
             if read is None:
                 return None
@@ -392,12 +396,13 @@ class VoleDataSource:
             if before is not None and (holds or parts[0][0] <= before.ts_ns):
                 held.append(before)
 
-            # The ring's history can only have been trimmed during the read, or lost
-            # with the ring. Trimmed is fine: the loaded period is taken as it is now.
-            if keep and history_id in (None, buffer.history_id(canonical)):
-                buffer.forget_apart(canonical, parts)
-                if await self._store(pv, samples, now, grow=True):
-                    buffer.mark_read(canonical, parts, now_ns=now, to_present=to_present)
+            # The ring's history can only have been trimmed during the read, or lost with the ring.
+            # When it was trimmed, what is older than its oldest sample would not join on.
+            kept = buffer.not_trimmed(canonical, parts)
+            if keep and kept and history_id in (None, buffer.history_id(canonical)):
+                buffer.forget_apart(canonical, kept)
+                if await self._store(pv, [s for s in samples if s.ts_ns >= kept[0][0]], now, grow=True):
+                    buffer.mark_read(canonical, kept, now_ns=now, to_present=to_present)
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
     async def _fetch(
@@ -463,7 +468,6 @@ class VoleDataSource:
         max_points = self._buffer.max_points if grow else None
         if grow:
             self._buffer.ensure_capacity(canonical, max_points)
-            self._buffer.expect_history(canonical)
         stored = await self._buffer.seed(canonical, samples, max_points=max_points)
         size = self._buffer.ring_max_points(canonical)
         if size is None or (grow and size < self._buffer.max_points):
