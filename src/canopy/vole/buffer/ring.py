@@ -71,12 +71,14 @@ class LoadedPeriod(NamedTuple):
 
     ``to_ns`` leaves out what the archive may not have received yet when it was
     read. ``joins_live`` is True when the read reached the present: the ring's
-    live feed has the newer samples.
+    live feed has the newer samples. ``present_ns`` is when a read last reached
+    the present; None when only periods in the past were read.
     """
 
     from_ns: int
     to_ns: int
     joins_live: bool
+    present_ns: int | None
 
 
 class Gap(NamedTuple):
@@ -408,9 +410,11 @@ class PerPVRing:
             parts.append((t0_ns, end))
         else:
             parts.append((t0_ns, min(end, loaded.from_ns - 1)))
-            # The time between a load and a feed that began after it is read a minute after the load. A formula
-            # that follows now waits for that: the archive may not have all of it yet, and it asks once only.
-            too_soon = capacity is not None and fed and now_ns < loaded.to_ns + 2 * ARCHIVE_LAG_NS
+            # The time between a load up to the present and a feed that began after it is read a minute after the
+            # load. A formula that follows now waits for that: the archive may not have all of it yet, and it asks
+            # once only. After a load of a past period nothing up to the present was read, so it does not wait.
+            loaded_now = loaded.present_ns is not None and now_ns < loaded.present_ns + ARCHIVE_LAG_NS
+            too_soon = capacity is not None and fed and loaded_now
             if not joined and not too_soon:
                 parts.append((max(t0_ns, loaded.to_ns + 1), end))
         rested = capacity is None or now_ns - self._gaps_read_at_ns >= ARCHIVE_LAG_NS
@@ -445,7 +449,10 @@ class PerPVRing:
                     # The part has to reach the live samples, but for the little a feed needs to begin.
                     reached = to_ns >= sure_to_ns if live_ts is None else live_ts <= to_ns + ARCHIVE_LAG_NS
                     joins_live = to_present and reached
-                    self._mark_loaded(loaded_from_ns, min(end, sure_to_ns), joins_live=joins_live)
+                    present_ns = now_ns if to_ns >= sure_to_ns else None
+                    self._mark_loaded(
+                        loaded_from_ns, min(end, sure_to_ns), joins_live=joins_live, present_ns=present_ns
+                    )
             # A part read for a gap begins at the archive's last sample before it: that can be before the live ones.
             if live_ts is not None and to_ns > live_ts:
                 if self._gaps_trimmed_to_ns is not None:
@@ -455,13 +462,14 @@ class PerPVRing:
         if live_ts is None and self._loaded is not None and (self.outage_open or self._gap_from_ns is not None):
             self._gap_from_ns = self._loaded.to_ns + 1
 
-    def _mark_loaded(self, from_ns: int, to_ns: int, *, joins_live: bool) -> None:
+    def _mark_loaded(self, from_ns: int, to_ns: int, *, joins_live: bool, present_ns: int | None) -> None:
         to_ns = max(to_ns, from_ns - 1)
         if self._loaded is not None:
             from_ns = min(from_ns, self._loaded.from_ns)
             to_ns = max(to_ns, self._loaded.to_ns)
             joins_live = joins_live or self._loaded.joins_live
-        self._loaded = LoadedPeriod(from_ns, to_ns, joins_live)
+            present_ns = present_ns or self._loaded.present_ns
+        self._loaded = LoadedPeriod(from_ns, to_ns, joins_live, present_ns)
 
     def _mark_gaps(self, from_ns: int, to_ns: int, sure_to_ns: int) -> None:
         for i, gap in enumerate(self._gaps):

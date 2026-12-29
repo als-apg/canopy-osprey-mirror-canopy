@@ -318,6 +318,17 @@ class TestLiveUpdates:
         assert await rig.read_to_now(t0) == expected(t0, rig.clock.now_ns())
         await self._updates(rig, t0)
 
+    @pytest.mark.parametrize("ago_s", [61, 90, 119])
+    async def test_right_after_a_period_that_ended_a_minute_or_two_ago(self, rig, ago_s):
+        """That load did not reach the present, so there is nothing to wait for."""
+        t0 = NOW - HOUR
+        await rig.read(t0, NOW - ago_s * S)
+        rig.archive.reads.clear()
+        for _ in range(20):
+            await rig.live()
+            assert await rig.read_to_now(t0) == expected(t0, rig.clock.now_ns())
+        assert len(rig.archive.reads) == 1
+
     async def test_that_begin_earlier_than_a_running_one(self, rig):
         await rig.read_to_now(NOW - HOUR)
         await rig.live(seconds=600)
