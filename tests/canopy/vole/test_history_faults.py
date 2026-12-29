@@ -982,6 +982,29 @@ class TestAClockThatWasNotSet:
         await rig.send("P", NOW - HOUR)
         assert (await rig.source.read_latest("P")).value == 0.0
 
+    @pytest.mark.parametrize("stamped_s", [-1, -20 * 60], ids=["in the period", "before it"])
+    @pytest.mark.parametrize("reading", ["itself", "another channel"])
+    async def test_replaced_during_the_read_it_is_not_in_the_answer(self, rig, reading, stamped_s):
+        """A real, older time stamp arrives while the archive is read. The answer has that one only."""
+        rig.archive.changes["SP"] = [NOW - 50 * HOUR]
+        await rig.send("SP", BOOT, frame="initial", value=1.0)
+        t0 = NOW - 10 * MIN
+        pvs = ["SP"]
+        if reading == "another channel":  # SP's ring holds the period, so its samples are copied and not read
+            await self._curve(rig, NOW - HOUR, NOW)
+            pvs = ["RB", "SP"]
+
+        async def processed():
+            await rig.send("SP", NOW + stamped_s * S, value=2.0)
+
+        _while_read(rig, processed)
+        for _ in range(2):  # the second answer comes from the ring as it is by then
+            window = await rig.source.read_aligned(pvs, t0, NOW, align="last", index="union")
+            curve = dict(zip(window.ts_ns.tolist(), window.arrays["SP"].tolist()))
+            assert curve[t0] == (value_at(NOW - 50 * HOUR) if stamped_s == -1 else 2.0)
+            assert curve[max(curve)] == 2.0
+            assert 1.0 not in curve.values()
+
 
 async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period():
     """A live formula gets what the ring keeps, and does not read again on every update."""

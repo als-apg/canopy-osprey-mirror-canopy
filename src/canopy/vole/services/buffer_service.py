@@ -220,6 +220,11 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.value_before(ts_ns) if ring is not None else None
 
+    def replaced_no_clock(self, pv: str) -> int:
+        """How often ``pv``'s ring replaced samples whose clock was not set; 0 without a ring."""
+        ring = self._store.get(pv)
+        return ring.replaced_no_clock if ring is not None else 0
+
     def archive_samples(self, samples: list[Sample]) -> list[StoredSample]:
         """Archive samples as a ring stores them, sorted by time."""
         return sorted(

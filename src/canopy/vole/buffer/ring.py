@@ -162,6 +162,8 @@ class PerPVRing:
         self._gaps_trimmed_to_ns: int | None = None
         # The time of the first of the newest samples whose clock was not set.
         self._no_clock_from_ns: int | None = None
+        # How often a real time stamp has taken the place of such samples.
+        self.replaced_no_clock: int = 0
         self._outages: list[tuple[int, int]] = []
         self._open_outage_since_ns: int | None = None
 
@@ -231,6 +233,7 @@ class PerPVRing:
         if idx == len(self._samples):
             return
         del self._samples[idx:]
+        self.replaced_no_clock += 1
         while self._gaps and self._gaps[-1].to_ns >= ts_ns:
             gap = self._gaps.pop()
             if gap.from_ns < ts_ns:

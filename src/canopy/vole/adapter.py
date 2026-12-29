@@ -140,6 +140,7 @@ class VoleDataSource:
 
         archived: dict[str, list[StoredSample]] = {}
         if self._can_provision():
+            replaced = {pv: self._buffer.replaced_no_clock(pv) for pv in canonical}
             held = self._held_before_reading(canonical, t0_ns, t1_ns, live=live)
             reading = held is not None
             archived = held or {}
@@ -151,6 +152,9 @@ class VoleDataSource:
                 elif reading and name not in archived:
                     # Another request loaded it meanwhile, and the next one can replace that.
                     archived[name] = self._held(name, t0_ns, t1_ns)
+            for name, samples in archived.items():
+                if self._buffer.replaced_no_clock(name) != replaced[name]:
+                    archived[name] = self._without_replaced(name, samples, t0_ns, t1_ns)
         result = await self._buffer.read_aligned(
             canonical,
             t0_ns,
@@ -321,6 +325,20 @@ class VoleDataSource:
         before = self._buffer.value_before(pv, t0_ns)
         held = self._buffer.held_samples(pv, t0_ns, t1_ns)
         return held if before is None else [before, *held]
+
+    def _without_replaced(self, pv: str, samples: list[StoredSample], t0_ns: int, t1_ns: int) -> list[StoredSample]:
+        """``samples``, copied before a read, less the live ones that ``pv``'s ring has replaced meanwhile.
+
+        Their clock was not set, and a sample with a real, older time stamp took their place.
+        """
+        held = self._held(pv, t0_ns, t1_ns)
+        if not held:
+            return samples
+        times = {s.ts_ns for s in held}
+        # What is older than the ring's part was not replaced but trimmed.
+        kept = [s for s in samples if s.source != "live" or s.ts_ns < held[0].ts_ns or s.ts_ns in times]
+        by_time = {s.ts_ns: s for s in (*kept, *held)}
+        return [by_time[ts] for ts in sorted(by_time)]
 
     async def _load_history(self, pv: str, t0_ns: int, t1_ns: int, *, live: bool) -> list[StoredSample] | None:
         """Read from Mole the parts of a period ``pv``'s ring lacks, and return the period's samples.
