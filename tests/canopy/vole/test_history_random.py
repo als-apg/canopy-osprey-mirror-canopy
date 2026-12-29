@@ -139,96 +139,173 @@ async def count_reads_of_live_updates(seed: int) -> None:
         )
 
 
-async def check_random_order(seed: int) -> None:
-    """Up to five requests at once, with outages, failed and cancelled reads, readouts and a ring that shrinks."""
-    rng = random.Random(seed)
-    rig = Rig(max_points=rng.choice([60, 300, 100_000]), lag_ns=rng.choice([0, 20]) * S)
-    names = ["A", "B", "SP"]
-    changes = rig.archive.changes["SP"] = [NOW - 60 * HOUR]
-    if rng.random() < 0.5:
-        for pv in rng.sample(names, 2):
-            await rig.buffer.seed(pv, [], max_points=1)
-    if rng.random() < 0.3:
-        rig.buffer.pin(["A"], holder="table")
-    if rng.random() < 0.7:
-        stamp = rng.choice([changes[0], changes[0], BOOT])
-        await rig.send("SP", stamp, frame="initial", value=value_at(changes[0]))
-    fetch = rig.archive.fetch_window
+class World:
+    """Three channels, their IOCs and the broker: A and B change every ``STEP``, SP seldom.
 
-    async def slow(pv, *args, **kwargs):
-        for _ in range(rng.randrange(6)):
+    It goes on while requests wait for the archive. The broker sends only what is
+    subscribed. A restart of an IOC makes the time stamp 1990 until the next change.
+    """
+
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.tight = rng.random() < 0.4
+        memory = BYTES_PER_SAMPLE * rng.choice([400, 1500, 4000]) if self.tight else 1_000_000_000
+        self.rig = Rig(
+            max_points=rng.choice([60, 300, 100_000]), global_bytes_max=memory, lag_ns=rng.choice([0, 0, 20]) * S
+        )
+        self.changes = self.rig.archive.changes["SP"] = [NOW - 60 * HOUR]
+        self.delay_ns = rng.choice([0, 0, 2]) * S  # how far the clocks of the IOCs are behind
+        self.last = {"A": NOW, "B": NOW, "SP": self.changes[0]}
+        self.sent: dict[str, float] = {}
+        self.subscribed: set[str] = set()
+        self.down: set[str] = set()
+        self.restarted = {pv for pv in self.last if rng.random() < 0.2}
+        self.fetch = self.rig.archive.fetch_window
+        self.rig.source._fetch_window = self.fetch_slowly
+        self.rig.source._subscribe_live = self.subscribe
+        self.rig.buffer._eviction._on_evict = self.release
+
+    async def pause(self, most: int) -> None:
+        for _ in range(self.rng.randrange(most)):
             await asyncio.sleep(0)
-        rig.archive.fails = rng.random() < 0.05
+
+    async def fetch_slowly(self, pv, *args, **kwargs):
+        await self.pause(12)
+        self.rig.archive.fails = self.rng.random() < 0.05
         try:
-            return await fetch(pv, *args, **kwargs)
+            samples = await self.fetch(pv, *args, **kwargs)
         finally:
-            rig.archive.fails = False
+            self.rig.archive.fails = False
+        await self.pause(12)
+        return samples
 
-    rig.source._fetch_window = slow
-    checked = 0
+    async def send(self, pv: str, frame: str = "diff") -> None:
+        if pv not in self.subscribed or pv in self.down:
+            return
+        self.sent[pv] = value_at(self.last[pv])
+        await self.rig.send(pv, BOOT if pv in self.restarted else self.last[pv], frame=frame, value=self.sent[pv])
 
-    def held(pv, ts):
-        return value_at(max(change for change in changes if change <= ts) if pv == "SP" else ts)
+    async def subscribe(self, pvs) -> None:
+        for pv in pvs:
+            if pv not in self.subscribed:
+                self.subscribed.add(pv)
+                if pv in self.down:
+                    await self.rig.disconnect(pv)
+                await self.send(pv, "initial")
 
-    async def one():
-        nonlocal checked
-        for _ in range(rng.randrange(5)):
-            await asyncio.sleep(0)
-        pvs = rng.sample(names, rng.randint(1, 3))
+    async def release(self, pvs) -> None:
+        for pv in pvs:
+            self.subscribed.discard(pv)
+            self.sent.pop(pv, None)
+            self.rig.ingest._seen.discard(pv)
+            self.rig.ingest._disconnected.discard(pv)
+        await asyncio.sleep(0)
+
+    async def readout(self, pv: str) -> None:
+        await self.rig.buffer.seed(pv, [], max_points=1)
+        await self.subscribe([pv])
+
+    async def change(self, *pvs: str) -> None:
+        """The channels change now, and their samples arrive ``delay_ns`` later."""
+        for pv in pvs:
+            self.last[pv] = self.rig.clock.now_ns()
+        if "SP" in pvs:
+            self.changes.append(self.last["SP"])
+        self.rig.clock.advance(self.delay_ns)
+        for pv in pvs:
+            if pv not in self.down:
+                self.restarted.discard(pv)
+                await self.send(pv)
+
+    async def step(self) -> None:
+        rng, clock = self.rng, self.rig.clock
+        if rng.random() < 0.05:
+            await self.readout(rng.choice(list(self.last)))
+        if rng.random() < 0.04:  # nobody watched it any more
+            pv = rng.choice(list(self.last))
+            await self.rig.buffer.drop(pv)
+            await self.release([pv])
+        for pv in self.last:
+            if pv not in self.down and rng.random() < 0.06:
+                self.down.add(pv)
+                if pv in self.subscribed:
+                    await self.rig.disconnect(pv)
+        clock.advance(4 * S)
+        for pv in sorted(self.down):
+            if rng.random() < 0.25:
+                self.down.discard(pv)
+                if rng.random() < 0.3:
+                    self.restarted.add(pv)
+                await self.send(pv)
+        if rng.random() < 0.15:
+            clock.advance(S)
+            await self.change("SP")
+        for _ in range(rng.choice([1, 3, 30])):
+            await self.pause(2)
+            clock.advance(STEP - clock.now_ns() % STEP)
+            await self.change("A", "B")
+
+    def held(self, pv: str, ts: int) -> float:
+        return value_at(max(change for change in self.changes if change <= ts) if pv == "SP" else ts)
+
+    async def request(self) -> bool:
+        """One curve; True when it was compared with what it has to be."""
+        rng, rig = self.rng, self.rig
+        await self.pause(5)
+        pvs = rng.sample(list(self.last), rng.randint(1, 3))
         now = rig.clock.now_ns()
         t0 = now - rng.randint(3, 400) * MIN + rng.choice([0, 0, 3 * S])
-        follows = rng.random() < 0.5
+        follows = rng.random() < 0.6
         live = follows and rng.random() < 0.5
         t1 = now if follows else rng.randint(t0, now - 2 * MIN)
         try:
             window = await rig.source.read_aligned(pvs, t0, t1, align="last", index="union", live=live)
         except (HistoryUnavailable, PVNotBuffered):
-            return
-        # A formula that follows now may lack what a lost connection has not delivered yet.
+            return False
+        # A formula that follows now may lack what a lost connection has not delivered yet, or the archive not received.
         end = now - 4 * MIN if follows else t1
-        small = live and (rig.buffer.max_points < 1000 or ("A" in pvs and rig.buffer.is_pinned("A")))
-        if small or (follows and rig.archive.lag_ns) or end < t0:
-            return
+        short = live and (self.tight or rig.buffer.max_points < 1000)
+        if short or (follows and rig.archive.lag_ns) or end < t0:
+            return False
         ts = [t for t in window.ts_ns.tolist() if t <= end]
+        what = (pvs, (now - t0) / MIN, (now - t1) / MIN, "live" if live else "fixed")
         want = {t0}
         for pv in pvs:
-            want |= {t for t in changes if t0 <= t <= end} if pv == "SP" else set(expected(t0, end))
-        # A sample of SP whose clock was not set counts from its receipt on.
-        assert set(ts) - {NOW} == want - {NOW} and ts == sorted(ts), (pvs, now - t0, now - t1, live)
+            want |= {t for t in self.changes if t0 <= t <= end} if pv == "SP" else set(expected(t0, end))
+        # There can be more: a value without a time stamp is one at its receipt.
+        lost = [(now - t) / MIN for t in sorted(want - set(ts))]
+        assert not lost and ts == sorted(ts), (what, "lost", len(lost), lost[:3])
         for pv in pvs:
-            assert window.arrays[pv].tolist()[: len(ts)] == [held(pv, t) for t in ts], (pv, now - t0, now - t1, live)
-        checked += 1
+            values = window.arrays[pv].tolist()
+            wrong = [((now - t) / MIN, v, self.held(pv, t)) for t, v in zip(ts, values) if v != self.held(pv, t)]
+            assert not wrong, (what, "wrong", pv, len(wrong), wrong[:3])
+        return True
 
-    down: set[str] = set()
+
+async def check_random_order(seed: int) -> None:
+    """Up to five requests at once, some cancelled, while the world goes on. Fixed periods are whole in any memory."""
+    rng = random.Random(seed)
+    world = World(rng)
+    if rng.random() < 0.5:
+        await world.readout(rng.choice(["A", "B", "SP"]))
+    if rng.random() < 0.3:
+        world.rig.buffer.pin([rng.choice(["A", "B", "SP"])], holder="table")
+    checked = 0
     for _ in range(100):
-        requests = [asyncio.create_task(one()) for _ in range(rng.randint(1, 5))]
+        requests = [asyncio.create_task(world.request()) for _ in range(rng.randint(1, 5))]
+        meanwhile = [asyncio.create_task(world.step())] if rng.random() < 0.5 else []
         if rng.random() < 0.1:
             await asyncio.sleep(0)
             requests[0].cancel()
-        for outcome in await asyncio.gather(*requests, return_exceptions=True):
+        for outcome in await asyncio.gather(*requests, *meanwhile, return_exceptions=True):
             if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
                 raise outcome
-        ring = rig.buffer._store.get("A")
-        if ring is not None and rng.random() < 0.03:
-            ring.shrink_to(10)
-            ring.update_ceilings(max_points=rig.buffer.max_points)
-        for pv in names:
-            if pv not in down and rng.random() < 0.06:
-                down.add(pv)
-                await rig.disconnect(pv)
-        up = [pv for pv in names if pv not in down or rng.random() < 0.2]
-        back = down & set(up)
-        down -= set(up)
-        if rng.random() < 0.15:
-            changes.append(rig.clock.now_ns())
-            if "SP" in up:
-                back.add("SP")
-        if "SP" in back:
-            await rig.send("SP", changes[-1])
-        if others := [pv for pv in up if pv != "SP"]:
-            await rig.live(*others, seconds=rng.choice([10, 30, 300]))
-        else:
-            rig.clock.advance(MIN)
+            checked += outcome is True
+        await world.step()
+        for pv, value in world.sent.items():
+            latest = world.rig.buffer.read_latest_sync(pv)
+            if latest is not None and latest.source == "live":
+                assert latest.value == value, ("latest", pv, latest, value)
     assert checked > 20
 
 
@@ -241,6 +318,6 @@ async def test_a_live_formula_does_not_read_the_archive_on_every_update(seeds):
             raise AssertionError(f"seed {seed}: {exc}") from exc
 
 
-@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("seed", range(12))
 async def test_every_curve_is_whole_or_an_error(seed):
     await check_random_order(seed)
