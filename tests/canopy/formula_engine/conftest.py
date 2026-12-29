@@ -41,6 +41,7 @@ class FakeDataSource:
         align: AlignmentMode,
         index: IndexMode,
         grid_dt_ns: int | None = None,
+        live: bool = False,
     ) -> AlignedWindow:
         n = 10
         ts = np.linspace(t0_ns, t1_ns, n, dtype=np.int64)

@@ -26,8 +26,13 @@ async def evaluate_timeseries_formula(
     t0_ns: int,
     t1_ns: int,
     config: FormulaEngineConfig,
+    *,
+    live: bool = False,
 ) -> TimeseriesResult:
-    """Evaluate a timeseries formula over [t0_ns, t1_ns] using aligned windows."""
+    """Evaluate a timeseries formula over [t0_ns, t1_ns] using aligned windows.
+
+    ``live`` marks a window that follows now and is evaluated again on every update.
+    """
     pvs = [spec.bindings[tok] for tok in parsed.tokens]
     # spec.max_points is validated > 0; clamp it to the configured ceiling so a
     # client can't request an unbounded bucket count downstream.
@@ -43,6 +48,7 @@ async def evaluate_timeseries_formula(
             align=spec.align,
             index=spec.index,
             grid_dt_ns=spec.grid_dt_ns,
+            live=live,
         )
 
     variables: dict[str, np.ndarray] = {}

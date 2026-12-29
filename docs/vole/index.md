@@ -28,7 +28,12 @@ When the Formula Engine evaluates a formula referencing a PV that Vole doesn't h
 2. **Subscribe** — Registers with Hare for live updates so future samples arrive automatically
 3. **Serve** — The PV is now available for all subsequent formula evaluations
 
-This happens transparently on first access. Subsequent evaluations read directly from the in-memory buffer with no network round-trips.
+This happens transparently on first access. A later evaluation is answered from the in-memory buffer as far as the buffer holds its period. The rest is read from Mole:
+
+- **A period in the past** is read for that evaluation only. The buffer does not keep it, so it takes no memory from other PVs.
+- **A period that ends now** is kept in the buffer, so a live formula reads Mole once and not on every update.
+
+A live formula (`t1Ns` = 0) reaches back no further than the PV's ring does (`max_points` samples). A request with a fixed end is always answered for its whole period. If Mole cannot be read, or the memory ceiling cuts what was just read, the answer has only the samples in the buffer, and Mole is asked again after 60 s.
 
 ## Data lifecycle
 

@@ -6,6 +6,7 @@ import pytest
 from canopy.vole.errors import PVNotBuffered
 from canopy.vole.adapter import VoleDataSource
 from canopy.contracts.sample import Sample, AlarmSeverity
+from canopy.vole.buffer.ring import LoadedPeriod
 
 # FakeClock starts at 1_000_000_000_000, max_points=1000
 _BASE = 1_000_000_000_000 - 50_000_000_000
@@ -119,9 +120,9 @@ class TestAutoProvision:
         assert fetch_count == 1
 
     async def test_read_aligned_provisions_only_missing_pvs(self, test_service, fake_clock):
-        """Only PVs not already provisioned are fetched."""
+        """Only PVs whose ring does not hold the period are fetched."""
         await test_service.seed("PV:EXISTS", _make_samples())
-        test_service.mark_provisioned("PV:EXISTS")
+        test_service.mark_provisioned("PV:EXISTS", LoadedPeriod(_BASE + 100, _BASE + 500, joins_live=False))
 
         fetched_pvs: list[str] = []
 

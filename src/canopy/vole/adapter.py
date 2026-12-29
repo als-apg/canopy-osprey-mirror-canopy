@@ -18,7 +18,7 @@ import numpy as np
 
 from canopy.core.clock import Clock
 from canopy.contracts.sample import SEVERITY_ORDINAL, Sample, BinnedPoint, AlarmSeverity
-from canopy.vole.buffer.ring import StoredSample
+from canopy.vole.buffer.ring import Period, LoadedPeriod, StoredSample
 from canopy.contracts.formula import IndexMode, AlignmentMode
 from canopy.epics.pv_protocol import strip_protocol_prefix
 from canopy.formula_engine.ports import RingSlice, SampleRecord, AlignedWindow
@@ -38,6 +38,10 @@ _INDEX_MAP: dict[IndexMode, str] = {
     "first_input": "first_input",
 }
 
+#: How long the archive may take to have a sample. A period that ends closer to
+#: now than this reaches the present: the newest samples come from the live feed.
+ARCHIVE_LAG_NS = 60 * 1_000_000_000
+
 FetchWindowFn = Callable[..., Awaitable[list[Sample]]]
 FetchBinnedFn = Callable[..., Awaitable[list[BinnedPoint]]]
 SubscribeLiveFn = Callable[..., Awaitable[None]]
@@ -50,8 +54,8 @@ def _never(name: str) -> bool:
 class VoleDataSource:
     """Implements the Formula Engine's ``DataSource`` protocol and the sample-record port over ``BufferService``.
 
-    * ``read_aligned`` (history) provisions every requested PV not yet
-      provisioned; see `_provision`.
+    * ``read_aligned`` (history) reads from the archive whatever part of the
+      period a PV's ring does not hold; see `_load_history`.
     * ``read_latest`` of a live-fed name (``is_live_fed``) reads the ring as it
       is and never provisions: an archived value is never served as live.
     * ``last_at_or_before``, ``samples_since`` and ``ring_slice`` are the
@@ -121,6 +125,7 @@ class VoleDataSource:
         align: AlignmentMode,
         index: IndexMode,
         grid_dt_ns: int | None = None,
+        live: bool = False,
     ) -> AlignedWindow:
         vole_align = _ALIGN_MAP[align]
         vole_index = _INDEX_MAP[index]
@@ -128,12 +133,16 @@ class VoleDataSource:
 
         canon_to_orig = dict(zip(canonical, pvs))
 
+        archived: dict[str, list[StoredSample]] = {}
         if self._can_provision():
-            await self._provision(
-                [pv for pv in pvs if not self._buffer.is_provisioned(strip_protocol_prefix(pv))], t0_ns, t1_ns
-            )
+            to_subscribe: list[str] = []
+            for pv in dict.fromkeys(pvs):
+                samples = await self._load_history(pv, t0_ns, t1_ns, live=live, to_subscribe=to_subscribe)
+                if samples is not None:
+                    archived[strip_protocol_prefix(pv)] = samples
+            await self._subscribe(to_subscribe)
         result = await self._buffer.read_aligned(
-            canonical, t0_ns, t1_ns, align=vole_align, index=vole_index, grid_dt_ns=grid_dt_ns
+            canonical, t0_ns, t1_ns, align=vole_align, index=vole_index, grid_dt_ns=grid_dt_ns, archived=archived
         )
 
         # Re-key arrays from canonical names back to the original PV names the Formula Engine expects
@@ -235,7 +244,7 @@ class VoleDataSource:
             and not self._buffer.is_provisioned(canonical)
             and self._can_provision()
         ):
-            await self._provision([pv], 0, self._now_ns(), grow=False)
+            await self._provision_latest(pv)
             sample = await self._buffer.read_latest(canonical)
         return sample
 
@@ -252,62 +261,127 @@ class VoleDataSource:
             self._provisioning_locks[pv] = asyncio.Lock()
         return self._provisioning_locks[pv]
 
-    async def _provision(self, pvs: list[str], t0_ns: int, t1_ns: int, *, grow: bool = True) -> None:
-        """Seed missing PVs from Mole and subscribe to Hare live updates.
+    async def _provision_latest(self, pv: str) -> None:
+        """Seed the newest archived value of ``pv`` and subscribe it to Hare.
 
-        A PV is provisioned even when its ring already exists (created by a
-        table's live ingest or a scalar's ``subscribe_latest``). ``grow``
-        (history reads) first grows each ring to ``max_points`` so the seed
-        survives retention; a latest-only read passes ``grow=False`` so an
-        existing ring keeps its size and the seed is trimmed to it. The
-        provisioned mark lives on the ring, so it dies with it; a failed
-        attempt is retried only after ``provision_retry_s``.
+        Nothing is grown: a size-1 ring (``subscribe_latest``) keeps its size and
+        the seed is trimmed to it. The ring is then provisioned, but holds no
+        loaded history.
         """
-        assert self._fetch_window is not None
-        assert self._subscribe_live is not None
+        canonical = strip_protocol_prefix(pv)
+        async with self._lock_for(canonical):
+            now = self._now_ns()
+            if self._buffer.is_provisioned(canonical) or now < self._buffer.provision_retry_after_ns(canonical):
+                return
+            samples = await self._fetch(pv, [(0, now)], now)
+            stored = samples is None or await self._store(pv, samples, now)
+            if samples is not None and stored:
+                self._buffer.mark_provisioned(canonical)
+        if stored:
+            await self._subscribe([pv])
 
-        now = self._now_ns()
-        if t1_ns == 0:
-            t1_ns = now
+    async def _load_history(
+        self, pv: str, t0_ns: int, t1_ns: int, *, live: bool, to_subscribe: list[str]
+    ) -> list[StoredSample] | None:
+        """Read from Mole the parts of a period ``pv``'s ring lacks, and return the period's samples.
 
-        to_subscribe: list[str] = []
-        for pv in pvs:
-            canonical = strip_protocol_prefix(pv)
-            async with self._lock_for(canonical):
-                if self._buffer.is_provisioned(canonical):
-                    continue
-                if now < self._buffer.provision_retry_after_ns(canonical):
-                    continue
+        None means that the ring answers alone: it lacks nothing, or the archive
+        could not be read (tried again after ``provision_retry_s``).
+
+        The ring keeps what was read when it has no loaded history yet or when the
+        period reaches the present, so that a formula that follows now reads the
+        archive once and not on every update. Any other period, and what the ring
+        has no room for, is read for this request only: the ring, its memory and
+        the samples its other readers rely on stay as they are.
+        """
+        canonical = strip_protocol_prefix(pv)
+        buffer = self._buffer
+        to_present = t1_ns >= self._now_ns() - ARCHIVE_LAG_NS
+        if not buffer.missing_history(canonical, t0_ns, t1_ns, to_present=to_present, live=live):
+            return None
+
+        async with self._lock_for(canonical):
+            now = self._now_ns()
+            end_ns = now if to_present else t1_ns
+            parts = buffer.missing_history(canonical, t0_ns, end_ns, to_present=to_present, live=live)
+            if not parts or now < buffer.provision_retry_after_ns(canonical):
+                return None
+
+            loaded = buffer.loaded_period(canonical)
+            keep = (to_present or loaded is None) and bool(
+                # What a full ring would trim straight back out is not worth seeding.
+                buffer.missing_history(canonical, t0_ns, end_ns, to_present=to_present, live=True)
+            )
+            if keep and not buffer.is_provisioned(canonical):
                 to_subscribe.append(pv)
-                try:
-                    samples = await self._fetch_window(pv, t0_ns, t1_ns, max_points=self._buffer.max_points)
-                except Exception:
-                    self._buffer.defer_provision(canonical, now + self._buffer.provision_retry_ns)
-                    logger.info("PV %s not in archiver, subscribing to live only", pv)
-                    continue
-                # Grow first: seeding into a size-1 (subscribe_latest) or settle-depth
-                # (table) ring would let retention trim the history straight back out.
-                if grow:
-                    self._buffer.ensure_capacity(canonical, self._buffer.max_points)
-                    stored = await self._buffer.seed(canonical, samples, max_points=self._buffer.max_points)
-                else:
-                    stored = await self._buffer.seed(canonical, samples)
-                size = self._buffer.ring_max_points(canonical)
-                if size is None or (grow and size < self._buffer.max_points):
-                    # The seed itself tipped Vole over its memory ceiling and the ring was
-                    # dropped, or (pinned) shrunk to its settle depth: the history it holds
-                    # is cut. Leave it unprovisioned (marking would also recreate a dropped
-                    # ring) and retry after provision_retry_s, when there may be room.
-                    self._buffer.defer_provision(canonical, now + self._buffer.provision_retry_ns)
-                    if size is None:
+
+            # Copied before the read: the ring may be trimmed meanwhile. A sample
+            # before the period counts only when nothing between the two is missing.
+            held = buffer.held_samples(canonical, t0_ns, end_ns)
+            before = buffer.last_at_or_before(canonical, t0_ns - 1) if parts[0][0] > t0_ns else None
+            if before is not None:
+                held.insert(0, before)
+
+            samples = await self._fetch(pv, parts, now)
+            if samples is None:
+                return None
+
+            if keep and buffer.loaded_period(canonical) == loaded:
+                if loaded is not None and t0_ns > loaded.to_ns + 1 and not loaded.joins_live:
+                    # The new period does not touch the loaded one. One ring holds one
+                    # period: a hole between two would read as a value that never changed.
+                    buffer.forget_loaded(canonical)
+                    loaded = None
+                if not await self._store(pv, samples, now, grow=True):
+                    if buffer.ring_max_points(canonical) is None and pv in to_subscribe:
                         # Eviction dropped the ring and released its live ingest: do not
                         # subscribe it straight back, which would rebuild the ring it just
                         # dropped. The deferred retry provisions it once there is room.
                         to_subscribe.remove(pv)
-                    logger.info("PV %s: seeded history was trimmed under memory pressure; retrying later", pv)
-                    continue
-                self._buffer.mark_provisioned(canonical)
-                logger.info("Auto-provisioned PV %s: seeded %d/%d samples from Mole", pv, stored, len(samples))
+                    return None
+                from_ns = t0_ns if loaded is None else min(t0_ns, loaded.from_ns)
+                to_ns = max(min(end_ns, now - ARCHIVE_LAG_NS), from_ns - 1)
+                buffer.mark_provisioned(canonical, LoadedPeriod(from_ns, to_ns, joins_live=to_present))
+            return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
-        if to_subscribe:
-            await self._subscribe_live(to_subscribe)
+    async def _fetch(self, pv: str, parts: list[Period], now_ns: int) -> list[Sample] | None:
+        """Read periods of ``pv`` from Mole; None, and no new try before ``provision_retry_s``, when that fails."""
+        assert self._fetch_window is not None
+        samples: list[Sample] = []
+        try:
+            for from_ns, to_ns in parts:
+                samples += await self._fetch_window(pv, from_ns, to_ns, max_points=self._buffer.max_points)
+        except Exception:
+            self._buffer.defer_provision(strip_protocol_prefix(pv), now_ns + self._buffer.provision_retry_ns)
+            logger.info("PV %s could not be read from the archiver, using its buffered samples only", pv)
+            return None
+        return samples
+
+    async def _store(self, pv: str, samples: list[Sample], now_ns: int, *, grow: bool = False) -> bool:
+        """Seed ``pv``'s ring; False when memory pressure cut or dropped it.
+
+        ``grow`` (history reads) first grows the ring to ``max_points``: seeding into
+        a size-1 (``subscribe_latest``) or settle-depth (table) ring would let
+        retention trim the history straight back out.
+        """
+        canonical = strip_protocol_prefix(pv)
+        max_points = self._buffer.max_points if grow else None
+        if grow:
+            self._buffer.ensure_capacity(canonical, max_points)
+        stored = await self._buffer.seed(canonical, samples, max_points=max_points)
+        size = self._buffer.ring_max_points(canonical)
+        if size is None or (grow and size < self._buffer.max_points):
+            # The seed itself tipped Vole over its memory ceiling and the ring was
+            # dropped, or (pinned) shrunk to its settle depth: the history it holds
+            # is cut. Leave it unprovisioned (marking would also recreate a dropped
+            # ring) and retry after provision_retry_s, when there may be room.
+            self._buffer.defer_provision(canonical, now_ns + self._buffer.provision_retry_ns)
+            logger.info("PV %s: seeded history was trimmed under memory pressure; retrying later", pv)
+            return False
+        logger.info("PV %s: seeded %d/%d samples from Mole", pv, stored, len(samples))
+        return True
+
+    async def _subscribe(self, pvs: list[str]) -> None:
+        assert self._subscribe_live is not None
+        if pvs:
+            await self._subscribe_live(pvs)

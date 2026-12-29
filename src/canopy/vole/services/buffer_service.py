@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 from typing import Literal
+from collections.abc import Mapping
 
 from canopy.core.clock import Clock
 from canopy.vole.config import VoleConfig
 from canopy.vole.errors import PVNotBuffered, BufferAtCapacity
 from canopy.core.decimation import uniform_time_decimate
 from canopy.contracts.sample import Sample
-from canopy.vole.buffer.ring import Outage, StoredSample
+from canopy.vole.buffer.ring import Outage, Period, LoadedPeriod, StoredSample
 from canopy.vole.buffer.store import PVStore
 from canopy.vole.schemas.buffer import PerPVInfoDTO, VoleStatsDTO
 from canopy.vole.services.notifier import ChangeNotifier
@@ -96,10 +98,7 @@ class BufferService:
         if max_points is not None:
             ring.update_ceilings(max_points=max_points)
 
-        stored_samples = sorted(
-            [self._sample_to_stored(s, source_override="archive") for s in samples],
-            key=lambda s: s.ts_ns,
-        )
+        stored_samples = self.archive_samples(samples)
         now = self._clock.now_ns()
 
         async with self._store.lock_for(pv):
@@ -146,8 +145,43 @@ class BufferService:
         ring = self._store.get(pv)
         return ring is not None and ring.provisioned
 
-    def mark_provisioned(self, pv: str) -> None:
-        self._store.get_or_create(pv).provisioned = True
+    def mark_provisioned(self, pv: str, loaded: LoadedPeriod | None = None) -> None:
+        """Mark ``pv``'s ring provisioned; ``loaded`` is the period it now holds the archive's samples for."""
+        ring = self._store.get_or_create(pv)
+        ring.provisioned = True
+        if loaded is not None:
+            ring.set_loaded(loaded)
+
+    def loaded_period(self, pv: str) -> LoadedPeriod | None:
+        ring = self._store.get(pv)
+        return ring.loaded if ring is not None else None
+
+    def forget_loaded(self, pv: str) -> None:
+        ring = self._store.get(pv)
+        if ring is not None:
+            ring.forget_loaded()
+
+    def missing_history(self, pv: str, t0_ns: int, t1_ns: int, *, to_present: bool, live: bool) -> list[Period]:
+        """The parts of a period to read from the archive; see `PerPVRing.missing_history`.
+
+        ``live``: only the parts the ring can keep, so that the next update finds them there.
+        """
+        ring = self._store.get(pv)
+        if ring is None:
+            return [(t0_ns, t1_ns)]
+        capacity = self.max_points if live else None
+        return ring.missing_history(t0_ns, t1_ns, to_present=to_present, capacity=capacity)
+
+    def held_samples(self, pv: str, t0_ns: int, t1_ns: int) -> list[StoredSample]:
+        ring = self._store.get(pv)
+        return ring.slice(t0_ns, t1_ns) if ring is not None else []
+
+    def archive_samples(self, samples: list[Sample]) -> list[StoredSample]:
+        """Archive samples as a ring stores them, sorted by time."""
+        return sorted(
+            [self._sample_to_stored(s, source_override="archive") for s in samples],
+            key=lambda s: s.ts_ns,
+        )
 
     def provision_retry_after_ns(self, pv: str) -> int:
         ring = self._store.get(pv)
@@ -280,8 +314,16 @@ class BufferService:
         align: str = "last",
         index: str = "union",
         grid_dt_ns: int | None = None,
+        archived: Mapping[str, list[StoredSample]] | None = None,
     ) -> AlignedResult:
-        """Multi-PV aligned read."""
+        """Multi-PV aligned read.
+
+        ``archived`` has samples a caller read for this request, by PV and sorted
+        by time. They are joined with the ring's own, which win at equal times,
+        and are not stored. The last one before ``t0_ns``, or none, is then the
+        value that holds at the start of the window.
+        """
+        archived = archived or {}
         missing = [pv for pv in pvs if not self._store.contains(pv)]
         if missing:
             raise PVNotBuffered(f"PVs not buffered: {missing}", pvs=missing)
@@ -299,7 +341,14 @@ class BufferService:
                 assert ring is not None
                 ring.touch(now)
                 sliced[pv] = ring.slice(t0_ns, t1_ns)
-                pre_window_samples[pv] = ring.sample_before(t0_ns)
+                if pv not in archived:
+                    pre_window_samples[pv] = ring.sample_before(t0_ns)
+                    continue
+                start = bisect.bisect_left(archived[pv], t0_ns, key=lambda s: s.ts_ns)
+                stop = bisect.bisect_right(archived[pv], t1_ns, key=lambda s: s.ts_ns)
+                pre_window_samples[pv] = archived[pv][start - 1] if start else None
+                by_time = {s.ts_ns: s for s in (*archived[pv][start:stop], *sliced[pv])}
+                sliced[pv] = [by_time[ts] for ts in sorted(by_time)]
 
         # Re-key in caller's original order so first_input index picks the
         # caller's first PV, not the alphabetically-first.
