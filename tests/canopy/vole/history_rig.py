@@ -24,8 +24,9 @@ from canopy.vole.services.alignment_service import AlignmentService
 S = 1_000_000_000
 MIN = 60 * S
 HOUR = 60 * MIN
-NOW = 100 * HOUR
+NOW = 490_000 * HOUR  # November 2025
 STEP = 10 * S
+BOOT = 631_152_000 * S  # 1990: the time stamp of a record nobody processed since its IOC started
 
 
 def value_at(ts_ns: int) -> float:
@@ -44,7 +45,7 @@ class Archive:
         self.lag_ns = lag_ns
         self.reads: list[tuple[str, int, int]] = []
         self.fails = False
-        self.starts_ns = 0
+        self.starts_ns = NOW - 100 * HOUR
         #: The channels that have a sample only at these times.
         self.changes: dict[str, list[int]] = {}
 
@@ -95,9 +96,14 @@ class Rig:
             for pv in pvs or ("P",):
                 await self.send(pv, self.clock.now_ns())
 
-    async def send(self, pv: str, ts_ns: int, *, frame: str = "diff") -> None:
+    async def send(self, pv: str, ts_ns: int, *, frame: str = "diff", value: float | None = None) -> None:
         """One live value of ``pv``: a change, or what a reconnect reports as its present value."""
-        value = {"value": value_at(ts_ns), "tsNs": ts_ns, "severity": "NO_ALARM", "connected": True}
+        value = {
+            "value": value_at(ts_ns) if value is None else value,
+            "tsNs": ts_ns,
+            "severity": "NO_ALARM",
+            "connected": True,
+        }
         await self.ingest._handle_frame({pv: value}, frame)
 
     async def disconnect(self, *pvs: str) -> None:

@@ -342,8 +342,8 @@ class VoleDataSource:
         be read. A period in the past is then read again whenever it is asked for,
         a period that ends now after ``provision_retry_s``.
 
-        The ring keeps what was read when it has no loaded history yet or when the
-        period reaches the present, so that a formula that follows now reads the
+        The ring keeps what was read when it has no history before its live samples yet
+        or when the period reaches the present, so that a formula that follows now reads the
         archive once and not on every update. Any other period, and what the ring
         has no room for, is read for this request only: the ring, its memory and
         the samples its other readers rely on stay as they are.
@@ -371,7 +371,7 @@ class VoleDataSource:
 
             keep = (
                 not no_room
-                and (to_present or buffer.loaded_period(canonical) is None)
+                and (to_present or (buffer.loaded_period(canonical) is None and not buffer.are_gaps(canonical, parts)))
                 # What a full ring would trim straight back out is not worth seeding.
                 and bool(buffer.missing_history(canonical, t0_ns, end_ns, now_ns=now, live=True))
             )

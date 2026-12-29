@@ -17,6 +17,7 @@ from canopy.mole.adapters.base import LastBeforeNotSupported
 from tests.canopy.vole.history_rig import (
     MIN,
     NOW,
+    BOOT,
     HOUR,
     STEP,
     S,
@@ -61,14 +62,22 @@ async def count_reads_of_live_updates(seed: int) -> None:
         await rig.buffer.seed("P", [], max_points=1)  # a readout
     if rng.random() < 0.4:
         rig.buffer.pin(["P"], holder="table")
-    if rare:
+    # The clock of P's IOC: set, not set until P is processed for the first time, or never set.
+    clock = rng.choice(["set", "set", "set", "late", "never"])
+    if clock != "set":
+        await rig.send("P", BOOT, frame="initial")
+    elif rare:
         await rig.send("P", NOW - 50 * HOUR + skew, frame="initial")
+
+    def stamp() -> int:
+        return BOOT + rig.clock.now_ns() - NOW if clock == "never" else rig.clock.now_ns() + skew
+
     down = False
 
     async def sample():
         rig.clock.advance(STEP)
         if not rare and not down:
-            await rig.send("P", rig.clock.now_ns() + skew)
+            await rig.send("P", stamp())
         await rig.send("Q", rig.clock.now_ns())
 
     async def read(t0_ns, t1_ns, live):
@@ -101,10 +110,9 @@ async def count_reads_of_live_updates(seed: int) -> None:
             rig.clock.advance(rng.choice([1, 20, 90]) * MIN)
             down = step == "stays down"
             if not down:
-                ts = rig.clock.now_ns()
                 if rare:
-                    rig.archive.changes["P"].append(ts)
-                await rig.send("P", ts + skew)
+                    rig.archive.changes["P"].append(rig.clock.now_ns())
+                await rig.send("P", stamp())
     if rng.random() < 0.5:
         down = False
     windows = [rng.choice([5, 60, 300]) * MIN for _ in range(rng.choice([1, 1, 2]))]
@@ -122,6 +130,7 @@ async def count_reads_of_live_updates(seed: int) -> None:
             pv,
             updates,
             archive,
+            clock,
             skew,
             looks_back,
             rig.buffer.max_points,
@@ -142,7 +151,8 @@ async def check_random_order(seed: int) -> None:
     if rng.random() < 0.3:
         rig.buffer.pin(["A"], holder="table")
     if rng.random() < 0.7:
-        await rig.send("SP", changes[0], frame="initial")
+        stamp = rng.choice([changes[0], changes[0], BOOT])
+        await rig.send("SP", stamp, frame="initial", value=value_at(changes[0]))
     fetch = rig.archive.fetch_window
 
     async def slow(pv, *args, **kwargs):
@@ -183,7 +193,8 @@ async def check_random_order(seed: int) -> None:
         want = {t0}
         for pv in pvs:
             want |= {t for t in changes if t0 <= t <= end} if pv == "SP" else set(expected(t0, end))
-        assert ts == sorted(want), (pvs, now - t0, now - t1, live)
+        # A sample of SP whose clock was not set counts from its receipt on.
+        assert set(ts) - {NOW} == want - {NOW} and ts == sorted(ts), (pvs, now - t0, now - t1, live)
         for pv in pvs:
             assert window.arrays[pv].tolist()[: len(ts)] == [held(pv, t) for t in ts], (pv, now - t0, now - t1, live)
         checked += 1
