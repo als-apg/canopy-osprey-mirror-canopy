@@ -727,7 +727,10 @@ class TestTheValueAtTheStart:
 
 
 class TestAClockThatWasNotSet:
-    """A record nobody processed since its IOC started has a time stamp of 1990; its value may be new."""
+    """A record nobody processed since its IOC started has a time stamp of 1990; its value may be new.
+
+    It is stored at the time it was received.
+    """
 
     async def _curve(self, rig: Rig, t0: int, t1: int, *, live: bool = False) -> list[tuple[int, float]]:
         window = await rig.source.read_aligned(["SP"], t0, t1, align="last", index="union", live=live)
@@ -741,7 +744,6 @@ class TestAClockThatWasNotSet:
             assert await rig.read(*period, "SP") == expected(*period)
             window = await rig.source.read_aligned(["RB", "SP"], *period, align="last", index="union")
             assert window.arrays["SP"].tolist() == [value_at(ts) for ts in expected(*period)]
-        assert rig.buffer.ring_count("SP") == 1  # a period in the past is not kept
 
     async def test_counts_from_its_receipt_on(self, rig):
         old = NOW - 50 * HOUR
@@ -781,7 +783,7 @@ class TestAClockThatWasNotSet:
             samples = [(ts, value_at(ts)) for ts in expected(NOW - HOUR, NOW)]
             assert await self._curve(rig, NOW - HOUR, now, live=True) == [*samples, (NOW + S, value_at(BOOT))]
             await rig.live("OTHER")
-        assert rig.reads() == 2  # the last second before the receipt is read as well
+        assert rig.reads() == 1
 
     async def test_after_an_archive_that_had_nothing(self, rig):
         """The ring knows of an empty period, and then of a value: an earlier period is still read."""
@@ -842,13 +844,96 @@ class TestAClockThatWasNotSet:
         assert set(expected(NOW - HOUR, NOW - 1)) <= curve.keys()
         assert [curve[ts] for ts in list(received)[-10:]] == list(received.values())[-10:]
 
-    async def test_is_left_as_sent_for_the_other_readers(self, rig):
+    async def test_has_the_time_of_its_receipt_for_every_reader(self, rig):
+        rig.archive.changes["SP"] = []
         await rig.send("SP", BOOT, frame="initial")
         await self._curve(rig, NOW - HOUR, NOW)
-        assert (await rig.buffer.read_latest("SP")).ts_ns == BOOT
-        assert rig.source.last_at_or_before("SP", NOW).ts_ns == BOOT
-        assert rig.source.ring_slice("SP", 0).ts_ns.tolist() == [BOOT]
-        assert [record.ts_ns for record in rig.source.samples_since("SP", 0)] == [BOOT]
+        assert (await rig.buffer.read_latest("SP")).ts_ns == NOW
+        assert rig.source.last_at_or_before("SP", NOW - 1) is None
+        assert rig.source.last_at_or_before("SP", NOW).ts_ns == NOW
+        assert rig.source.ring_slice("SP", NOW).ts_ns.tolist() == [NOW]
+        assert [record.ts_ns for record in rig.source.samples_since("SP", 0)] == [NOW]
+
+    @pytest.mark.parametrize("live", [True, False])
+    @pytest.mark.parametrize("readout", [True, False])
+    @pytest.mark.parametrize("opened", ["before", "after"])
+    async def test_after_a_restart_of_the_ioc_the_curve_goes_on_with_it(self, rig, live, readout, opened):
+        """A setpoint is 0 since the restart, and nobody has processed it."""
+        old = NOW - 50 * HOUR
+        rig.archive.changes["SP"] = [old]
+        if readout:
+            await rig.buffer.seed("SP", [], max_points=1)
+            await rig.send("SP", old, frame="initial")
+        if opened == "before":
+            await self._curve(rig, NOW - HOUR, NOW, live=True)
+            await rig.send("SP", old, frame="initial")
+        rig.clock.advance(10 * MIN)
+        if opened == "before" or readout:
+            await rig.disconnect("SP")
+            rig.clock.advance(2 * MIN)
+            await rig.send("SP", BOOT, value=0.0)
+        else:
+            await self._curve(rig, NOW - HOUR, rig.clock.now_ns(), live=True)
+            await rig.send("SP", BOOT, frame="initial", value=0.0)
+        received = rig.clock.now_ns()
+        rig.clock.advance(20 * MIN)
+        now = rig.clock.now_ns()
+        assert await self._curve(rig, now - HOUR, now, live=live) == [(now - HOUR, value_at(old)), (received, 0.0)]
+        latest = await rig.source.read_latest("SP")
+        assert (latest.value, latest.ts_ns) == (0.0, received)
+        rig.reads()
+        for _ in range(60):
+            rig.clock.advance(S)
+            now = rig.clock.now_ns()
+            await self._curve(rig, now - HOUR, now, live=True)
+        assert rig.reads() <= 1
+
+    @pytest.mark.parametrize("ends", ["live", "now", "past"])
+    async def test_the_outage_before_it_is_read(self, rig, ends):
+        await rig.read_to_now(NOW - HOUR)
+        await rig.live(seconds=300)
+        await rig.disconnect()
+        rig.clock.advance(30 * MIN)
+        await rig.send("P", BOOT, value=value_at(rig.clock.now_ns()))
+        await rig.live(seconds=300)
+        now = rig.clock.now_ns()
+        t0, t1 = now - 50 * MIN, now - 2 * MIN if ends == "past" else now
+        assert await rig.read(t0, t1, live=ends == "live") == expected(t0, t1)
+
+    async def test_a_newest_sample_from_a_clock_that_is_ahead_does_not_hold_it_back(self, rig):
+        await rig.send("SP", NOW + 5 * S, frame="initial")
+        rig.clock.advance(2 * S)
+        await rig.disconnect("SP")
+        await rig.send("SP", BOOT, value=0.0)
+        assert (await rig.source.read_latest("SP")).value == 0.0
+        rig.clock.advance(MIN)
+        assert (await self._curve(rig, NOW - HOUR, NOW + MIN))[-1] == (NOW + 5 * S + 1, 0.0)
+
+    async def test_a_time_stamp_older_than_the_receipt_takes_its_place(self, rig):
+        """Two such values, a lost connection that is read meanwhile, and then a clock that is behind."""
+        await rig.live(seconds=300)
+        await rig.disconnect()
+        rig.clock.advance(10 * MIN)
+        await rig.send("P", BOOT, value=value_at(rig.clock.now_ns()))
+        rig.clock.advance(S)
+        await rig.send("P", BOOT + 1, value=value_at(rig.clock.now_ns()))
+        received = rig.clock.now_ns()
+        await rig.disconnect()
+        rig.clock.advance(5 * MIN)
+        await rig.read_to_now(NOW - HOUR)
+        rig.archive.changes["P"] = [*expected(NOW - 2 * HOUR, received), received - 2 * S]
+        await rig.send("P", received - 2 * S)
+        now = rig.clock.now_ns()
+        curve = [*expected(NOW - HOUR, received - 2 * S), received - 2 * S]
+        for live in (False, True, False):
+            assert await rig.read(NOW - HOUR, now, live=live) == curve
+        assert (await rig.source.read_latest("P")).ts_ns == received - 2 * S
+
+    async def test_a_time_stamp_older_than_the_last_one_does_not(self, rig):
+        await rig.live()
+        await rig.send("P", BOOT, value=0.0)
+        await rig.send("P", NOW - HOUR)
+        assert (await rig.source.read_latest("P")).value == 0.0
 
 
 async def test_memory_that_runs_out_during_the_read_does_not_cut_a_fixed_period():

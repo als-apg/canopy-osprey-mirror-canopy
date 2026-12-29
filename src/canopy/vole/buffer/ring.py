@@ -45,11 +45,6 @@ BYTES_PER_SAMPLE = measure_sample_bytes()
 CLOCK_SET_FROM_NS = 662_688_000 * 1_000_000_000
 
 
-def known_from(sample: StoredSample) -> int:
-    """From when on ``sample`` says what the value was: its time stamp, or its receipt when the clock was not set."""
-    return sample.recv_ns if sample.ts_ns < CLOCK_SET_FROM_NS <= sample.recv_ns else sample.ts_ns
-
-
 def _between(samples: list[StoredSample], t0_ns: int, t1_ns: int) -> list[StoredSample]:
     lo = bisect.bisect_left(samples, t0_ns, key=lambda s: s.ts_ns)
     hi = bisect.bisect_right(samples, t1_ns, key=lambda s: s.ts_ns)
@@ -137,10 +132,8 @@ class PerPVRing:
     the samples. Only reads of a period (``slice``, ``sample_before``) see it: the
     other reads are about what arrived live. It counts towards every limit.
 
-    A live sample whose clock was not set says nothing about the time before it was
-    received. For reads of a period it counts from then on (`known_from`), and what
-    comes before is a gap. Its stamp is older than any other, so only the first
-    samples of a ring can be such ones.
+    A live sample whose clock was not set is stored at the time it was received: its
+    value may be new, and it says nothing about the time before.
 
     Also carries the per-PV state that lives and dies with the ring: whether it
     has been provisioned (and when a failed attempt may be retried), the period
@@ -167,6 +160,8 @@ class PerPVRing:
         # trimmed some since the last seed: `mark_read` claims nothing older.
         self._trimmed_to_ns: int | None = None
         self._gaps_trimmed_to_ns: int | None = None
+        # The time of the first of the newest samples whose clock was not set.
+        self._no_clock_from_ns: int | None = None
         self._outages: list[tuple[int, int]] = []
         self._open_outage_since_ns: int | None = None
 
@@ -203,6 +198,14 @@ class PerPVRing:
 
     def append(self, sample: StoredSample, now_ns: int) -> bool:
         """Append one sample. Returns False if out-of-order (dropped)."""
+        if sample.ts_ns < CLOCK_SET_FROM_NS <= sample.recv_ns:
+            # The newest one may be stamped by a clock that is ahead: this one is newer all the same.
+            newest_ns = self._samples[-1].ts_ns if self._samples else 0
+            sample = sample._replace(ts_ns=max(sample.recv_ns, newest_ns + 1))
+            if self._no_clock_from_ns is None:
+                self._no_clock_from_ns = sample.ts_ns
+        elif self._no_clock_from_ns is not None:
+            self._replace_without_clock(sample.ts_ns)
         if self._samples and sample.ts_ns <= self._samples[-1].ts_ns:
             self._dropped_out_of_order += 1
             if sample.after_connect:
@@ -213,6 +216,27 @@ class PerPVRing:
         self._last_access_ns = now_ns
         self._enforce_retention()
         return True
+
+    def _replace_without_clock(self, ts_ns: int) -> None:
+        """Make way for a sample stamped ``ts_ns`` when the newest samples had no clock.
+
+        The clock is set now. When it is behind Vole's, the stamp can be older than
+        the time those samples were received at, but they came before it.
+        """
+        assert self._no_clock_from_ns is not None
+        idx = bisect.bisect_left(self._samples, max(ts_ns, self._no_clock_from_ns), key=lambda s: s.ts_ns)
+        if idx and self._samples[idx - 1].ts_ns >= ts_ns:
+            return  # older than a sample that had a clock
+        self._no_clock_from_ns = None
+        if idx == len(self._samples):
+            return
+        del self._samples[idx:]
+        while self._gaps and self._gaps[-1].to_ns >= ts_ns:
+            gap = self._gaps.pop()
+            if gap.from_ns < ts_ns:
+                read_from_ns, sure_to_ns = min(gap.read_from_ns, ts_ns), min(gap.sure_to_ns, ts_ns - 1)
+                self._gaps.append(Gap(gap.from_ns, ts_ns - 1, read_from_ns, sure_to_ns))
+        del self._gap_samples[bisect.bisect_left(self._gap_samples, ts_ns, key=lambda s: s.ts_ns) :]
 
     def seed(self, samples: list[StoredSample], now_ns: int) -> int:
         """Bulk insert sorted archive samples. Returns count actually stored.
@@ -267,25 +291,11 @@ class PerPVRing:
     def slice(self, t0_ns: int, t1_ns: int) -> list[StoredSample]:
         """Return samples in [t0_ns, t1_ns] inclusive, with what the archive has for gaps."""
         samples = _between(self._samples, t0_ns, t1_ns)
-        without_clock = self._without_clock()
-        if without_clock:
-            samples = [s for s in samples if known_from(s) == s.ts_ns]
-        beside = [*_between(self._gap_samples, t0_ns, t1_ns), *_between(without_clock, t0_ns, t1_ns)]
-        if not beside:
+        in_gaps = _between(self._gap_samples, t0_ns, t1_ns)
+        if not in_gaps:
             return samples
-        by_time = {s.ts_ns: s for s in (*beside, *samples)}
+        by_time = {s.ts_ns: s for s in (*in_gaps, *samples)}
         return [by_time[ts] for ts in sorted(by_time)]
-
-    def _without_clock(self) -> list[StoredSample]:
-        """The samples whose clock was not set, at the time they were received.
-
-        Without those received after the time stamp of the next sample: that one is newer.
-        """
-        if not self._samples or known_from(self._samples[0]) == self._samples[0].ts_ns:
-            return []
-        end = bisect.bisect_left(self._samples, CLOCK_SET_FROM_NS, key=lambda s: s.ts_ns)
-        next_ns = self._samples[end].ts_ns if end < len(self._samples) else sys.maxsize
-        return [s._replace(ts_ns=s.recv_ns) for s in self._samples[:end] if s.recv_ns < next_ns]
 
     def slice_from(self, ts_from_ns: int) -> list[StoredSample]:
         """One O(k) copy of the samples with ``ts_ns >= ts_from_ns``."""
@@ -297,12 +307,9 @@ class PerPVRing:
     def sample_before(self, ts_ns: int) -> StoredSample | None:
         """Return the last sample with ts_ns < given ts, with what the archive has for gaps."""
         before = self.last_at_or_before(ts_ns - 1)
-        if before is not None and known_from(before) != before.ts_ns:
-            before = None
-        for beside in (self._gap_samples, self._without_clock()):
-            idx = bisect.bisect_left(beside, ts_ns, key=lambda s: s.ts_ns)
-            if idx and (before is None or beside[idx - 1].ts_ns > before.ts_ns):
-                before = beside[idx - 1]
+        idx = bisect.bisect_left(self._gap_samples, ts_ns, key=lambda s: s.ts_ns)
+        if idx and (before is None or self._gap_samples[idx - 1].ts_ns > before.ts_ns):
+            return self._gap_samples[idx - 1]
         return before
 
     def value_before(self, ts_ns: int) -> StoredSample | None:
@@ -353,19 +360,16 @@ class PerPVRing:
         """The period loaded from the archive, less what retention has trimmed since."""
         return self._loaded
 
-    def are_gaps(self, parts: list[Period]) -> bool:
-        """True when ``parts`` begin after the first live sample: only gaps in the live feed are missing."""
-        first_live = self._first_live()
-        return first_live < len(self._samples) and parts[0][0] >= self._samples[first_live].ts_ns
-
     def forget_apart(self, parts: list[Period]) -> None:
         """Drop the archive samples of the loaded period when ``parts``, about to be stored, do not touch it.
 
         One ring holds one period: a hole between two would read as a value that
         never changed.
         """
-        if self._loaded is not None and parts[0][0] > self._loaded.to_ns + 1 and not self.are_gaps(parts):
+        if self._loaded is not None and parts[0][0] > self._loaded.to_ns + 1:
             first_live = self._first_live()
+            if first_live < len(self._samples) and parts[0][0] >= self._samples[first_live].ts_ns:
+                return  # only gaps are read
             end = bisect.bisect_right(self._samples, self._loaded.to_ns, key=lambda s: s.ts_ns)
             del self._samples[: min(end, first_live)]
             self._loaded = None
@@ -458,10 +462,6 @@ class PerPVRing:
     def _close_gap(self, sample: StoredSample) -> None:
         """Before ``sample`` is stored: note what the live feed did not deliver before it."""
         from_ns, self._gap_from_ns = self._gap_from_ns, None
-        if not self._samples and known_from(sample) != sample.ts_ns:
-            self._loaded = None
-            self._gaps = [Gap.unread(sample.ts_ns + 1, sample.recv_ns - 1)]
-            return
         if not self._samples or self._samples[-1].source != "live":
             loaded = self._loaded
             # A feed that begins long after the archive was read did not deliver what is between the two.
@@ -470,9 +470,9 @@ class PerPVRing:
                 self._loaded = loaded._replace(joins_live=False)
             return
         if from_ns is None and sample.after_connect:
-            from_ns = known_from(self._samples[-1]) + 1
-        if from_ns is not None and from_ns < known_from(sample):
-            self._add_gap(Gap.unread(from_ns, known_from(sample) - 1))
+            from_ns = self._samples[-1].ts_ns + 1
+        if from_ns is not None and from_ns < sample.ts_ns:
+            self._add_gap(Gap.unread(from_ns, sample.ts_ns - 1))
 
     def _add_gap(self, gap: Gap) -> None:
         last = self._gaps[-1] if self._gaps else None
@@ -514,7 +514,7 @@ class PerPVRing:
 
     def _count_after(self, ts_ns: int) -> int:
         return sum(
-            len(samples) - bisect.bisect_right(samples, ts_ns, key=known_from)
+            len(samples) - bisect.bisect_right(samples, ts_ns, key=lambda s: s.ts_ns)
             for samples in (self._samples, self._gap_samples)
         )
 
@@ -555,7 +555,7 @@ class PerPVRing:
             if self._gap_from_ns is None:
                 # On the sample clock: nothing after the last sample is known to be complete.
                 if self._samples and self._samples[-1].source == "live":
-                    self._gap_from_ns = known_from(self._samples[-1]) + 1
+                    self._gap_from_ns = self._samples[-1].ts_ns + 1
                 elif self._loaded is not None:
                     self._gap_from_ns = self._loaded.to_ns + 1
 
@@ -613,30 +613,19 @@ class PerPVRing:
             # Oldest first: up to the first gap only the samples before it are.
             older = len(self._samples)
             if self._gap_samples:
-                older = bisect.bisect_left(self._samples, self._gap_samples[0].ts_ns, key=known_from)
+                older = bisect.bisect_left(self._samples, self._gap_samples[0].ts_ns, key=lambda s: s.ts_ns)
             # The newest sample stays in any case: it is the PV's latest value.
             older = min(excess, older, len(self._samples) - 1)
             del self._samples[:older]
             self._drop_passed_gaps()
             if not older:
-                self._trim_gap_samples(excess)
+                del self._gap_samples[:excess]
+                self._unread_before(self._gap_samples[0].ts_ns if self._gap_samples else sys.maxsize)
             trimmed = True
         if trimmed:
             self._clip_loaded()
         if self._outages:
             self._prune_outages()
-
-    def _trim_gap_samples(self, excess: int) -> None:
-        """Drop the oldest samples for gaps, at most ``excess`` and none after a live sample that could go as well."""
-        next_live_ns = known_from(self._samples[0])
-        if len(self._samples) > 1:
-            older = bisect.bisect_left(self._gap_samples, next_live_ns, key=lambda s: s.ts_ns)
-            excess = min(excess, max(1, older))
-        last_ns = self._gap_samples[excess - 1].ts_ns
-        del self._gap_samples[:excess]
-        # What was dropped held until the next sample.
-        next_ns = self._gap_samples[0].ts_ns if self._gap_samples else sys.maxsize
-        self._unread_before(min(next_ns, next_live_ns) if next_live_ns > last_ns else next_ns)
 
     def _drop_passed_gaps(self) -> None:
         """Drop the gaps no live sample is left before: the ring no longer reaches back to them."""
@@ -653,10 +642,6 @@ class PerPVRing:
             for gap in self._gaps
             if gap.to_ns > ts_ns
         ]
-        since_ns = known_from(self._samples[first_live])
-        if since_ns != ts_ns and self._gaps[0].to_ns < since_ns - 1:  # an earlier sample without a clock is gone
-            later = [gap for gap in self._gaps if gap.to_ns >= since_ns]
-            self._gaps = [Gap.unread(ts_ns + 1, since_ns - 1), *later]
         del self._gap_samples[: bisect.bisect_left(self._gap_samples, ts_ns, key=lambda s: s.ts_ns)]
 
     def _unread_before(self, ts_ns: int) -> None:

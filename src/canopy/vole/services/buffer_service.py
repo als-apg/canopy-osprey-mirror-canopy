@@ -161,10 +161,6 @@ class BufferService:
         ring = self._store.get(pv)
         return ring.history_id if ring is not None else None
 
-    def are_gaps(self, pv: str, parts: list[Period]) -> bool:
-        ring = self._store.get(pv)
-        return ring is not None and ring.are_gaps(parts)
-
     def forget_apart(self, pv: str, parts: list[Period]) -> None:
         ring = self._store.get(pv)
         if ring is not None:
