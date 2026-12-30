@@ -806,7 +806,8 @@ class PVBroker:
         ``initial`` of every given PV are dropped whether or not it had a
         monitor, so a later subscribe seeds the PV afresh. All of it goes
         before the first close is awaited: a client may subscribe one of the
-        PVs again meanwhile, and what that sets up has to stay.
+        PVs again meanwhile, and what that sets up has to stay. A release that
+        is cancelled still closes the other monitors: no one else knows them.
 
         Parameters
         ----------
@@ -828,11 +829,16 @@ class PVBroker:
             self._cancel_task(self._connect_timers, pv)
             self._cancel_task(self._describe_tasks, pv)
             self._cancel_task(self._rereads, pv)
+        cancelled: asyncio.CancelledError | None = None
         for pv, sub in closing.items():
             try:
                 await sub.close()
+            except asyncio.CancelledError as exc:
+                cancelled = exc
             except Exception:
                 logger.exception("error closing monitor for %s", pv)
+        if cancelled is not None:
+            raise cancelled
 
     # --- event ingestion ------------------------------------------------- #
 

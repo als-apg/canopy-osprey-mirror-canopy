@@ -193,6 +193,32 @@ async def test_pvs_subscribed_again_while_their_monitors_close_stay_live(fake_co
     await broker.stop()
 
 
+async def test_a_release_that_is_cancelled_closes_its_other_monitors(fake_connector, monkeypatch):
+    """The client that let the PVs go is gone while the first of them closes."""
+    close, closing = _FakeSub.close, asyncio.Event()
+
+    async def slow_close(self):
+        if self.pv == "LIVE:1":
+            closing.set()
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+        await close(self)
+
+    monkeypatch.setattr(_FakeSub, "close", slow_close)
+    broker = PVBroker(fake_connector, HareConfig(monitor_grace_seconds=0))
+    broker.add_client("c1", FakeWebSocket())
+    await broker.subscribe("c1", ["LIVE:1", "LIVE:2", "LIVE:3"])
+    release = asyncio.create_task(broker.unsubscribe("c1", ["LIVE:1", "LIVE:2", "LIVE:3"]))
+    async with asyncio.timeout(5):
+        await closing.wait()
+        release.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await release
+
+    assert set(fake_connector.callbacks) <= {"LIVE:1"}
+    await broker.stop()
+
+
 def test_the_default_keeps_monitors_warm_for_a_minute(monkeypatch):
     monkeypatch.delenv("CANOPY_HARE__MONITOR_GRACE_SECONDS")
     assert HareConfig().monitor_grace_seconds == 60.0
