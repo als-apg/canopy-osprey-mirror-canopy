@@ -1035,6 +1035,21 @@ async def test_a_readout_that_opens_while_history_is_stored_does_not_make_it_cou
     assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
 
 
+async def test_a_live_sample_that_arrives_while_storing_evicts_its_channel_does_not_make_it_count_as_whole():
+    """P's own history is over the memory ceiling, and the ring that the live sample makes has none of it."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)
+
+    async def arrive(pvs):
+        rig.buffer._eviction._on_evict = None
+        await rig.send("P", rig.clock.now_ns())
+
+    rig.buffer._eviction._on_evict = arrive
+    assert await rig.read(NOW - HOUR, NOW) == expected(NOW - HOUR, NOW)
+    assert rig.buffer.ring_count("P") == 1
+    for period in ((NOW - HOUR, NOW), PAST, (NOW - 30 * MIN, NOW - 10 * MIN)):
+        assert await rig.read(*period) == expected(*period)
+
+
 async def test_channels_that_do_not_fit_together_are_not_read_on_every_update():
     """Storing the history of one evicts the other: each is read at most once a minute."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)

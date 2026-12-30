@@ -426,7 +426,9 @@ class VoleDataSource:
             kept = buffer.not_trimmed(canonical, parts)
             if keep and kept and history_id == buffer.history_id(canonical):
                 buffer.forget_apart(canonical, kept)
-                if await self._store(pv, [s for s in samples if s.ts_ns >= kept[0][0]], now, grow=True):
+                stored = await self._store(pv, [s for s in samples if s.ts_ns >= kept[0][0]], now, grow=True)
+                # Storing can evict this very ring, and a live value that arrives meanwhile makes a new, empty one.
+                if stored and history_id == buffer.history_id(canonical):
                     buffer.mark_read(canonical, kept, now_ns=now, to_present=to_present)
             return sorted([*held, *buffer.archive_samples(samples)], key=lambda s: s.ts_ns)
 
