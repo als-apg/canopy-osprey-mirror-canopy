@@ -124,7 +124,7 @@ class BufferService:
         for pv in dropped:
             retry_ns = self._kept_at_ns.pop(pv, 0) + self.provision_retry_ns
             if now < retry_ns:
-                self.defer_provision(pv, Deferral(retry_ns, "no_room"))
+                self.defer_provision(pv, Deferral(retry_ns, "evicted"))
         return dropped
 
     async def drop(self, pv: str) -> None:

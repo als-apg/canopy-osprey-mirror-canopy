@@ -1050,6 +1050,103 @@ async def test_a_live_sample_that_arrives_while_storing_evicts_its_channel_does_
         assert await rig.read(*period) == expected(*period)
 
 
+@pytest.mark.parametrize("readout", [False, True])
+@pytest.mark.parametrize("fetched", [(NOW - HOUR, NOW), PAST])
+async def test_a_ring_made_while_storing_evicts_its_channel_is_not_the_answer_to_a_live_request(readout, fetched):
+    """The new ring comes from a live sample, or from a readout, which makes a small one."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)
+
+    async def arrive(pvs):
+        rig.buffer._eviction._on_evict = None
+        if readout:
+            await rig.buffer.seed("P", [], max_points=1)
+        await rig.send("P", rig.clock.now_ns())
+
+    rig.buffer._eviction._on_evict = arrive
+    assert await rig.read(*fetched) == expected(*fetched)
+    assert rig.buffer.ring_count("P") == 1
+    with pytest.raises(PVNotBuffered):
+        await rig.read_to_now(NOW - HOUR)
+
+
+async def _evicted_by_another_channel() -> Rig:
+    """Q's history does not fit beside P's, so storing it drops P's ring. Q is then gone, and there is room again."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 400)
+    await rig.read_to_now(NOW - HOUR)
+    await rig.read_to_now(NOW - HOUR, "Q")
+    assert rig.buffer.ring_count("P") == 0
+    await rig.buffer.drop("Q")
+    rig.subscribed.clear()
+    rig.reads()
+    return rig
+
+
+async def test_a_ring_that_a_readout_makes_after_an_eviction_is_not_the_answer_to_a_live_request():
+    """The history may not be read again within the minute: an error until then, not the live samples alone."""
+    rig = await _evicted_by_another_channel()
+    await rig.buffer.seed("P", [], max_points=1)
+    for _ in range(5):
+        await rig.live()
+        with pytest.raises(PVNotBuffered):
+            await rig.read_to_now(NOW - HOUR)
+    assert rig.buffer.ring_count("P") == 1
+    assert rig.reads() == 0
+    now = rig.clock.now_ns()
+    assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
+    rig.clock.advance(MIN)
+    rig.reads()
+    for _ in range(5):
+        await rig.live()
+        assert await rig.read_to_now(NOW - HOUR) == expected(NOW - HOUR, rig.clock.now_ns())
+    assert rig.reads() <= 2
+
+
+async def test_a_live_formula_that_starts_after_an_eviction_gets_its_history_without_a_new_value(monkeypatch):
+    """The channel does not change again: only the retry of the error brings the curve."""
+    rig = await _evicted_by_another_channel()
+    rig.archive.changes["P"] = expected(NOW - 2 * HOUR, NOW)
+    monkeypatch.setattr("canopy.formula_engine.services.formula_service.time.time_ns", rig.clock.now_ns)
+    frames: list[dict] = []
+
+    async def send(frame):
+        frames.append(frame)
+
+    async def subscribe(pvs):
+        if "P" not in rig.subscribed:
+            await rig._subscribe(pvs)
+            await rig.send("P", NOW, frame="initial")
+
+    async def until_a_frame():
+        for _ in range(300):
+            if frames:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("no frame")
+
+    rig.source._subscribe_live = subscribe
+    manager = SubscriptionManager(
+        formula_service=service_of(rig),
+        on_change_fn=rig.notifier.subscribe,
+        subscribe_live_fn=subscribe,
+        subscribe_latest_fn=subscribe,
+        input_wait_notify_s=0,
+    )
+    spec = FormulaSpec(kind="timeseries", expression="{x}", bindings={"x": "P"})
+    try:
+        await manager.add_subscription("c", "s", spec, NOW - HOUR, 0, send)
+        await until_a_frame()
+        assert [(frame["type"], frame.get("code")) for frame in frames] == [("error", ErrorCode.PV_NOT_BUFFERED.value)]
+        assert frames[0]["retryable"] is True
+        assert rig.reads() == 0
+        frames.clear()
+        rig.clock.advance(MIN)
+        await until_a_frame()
+    finally:
+        await manager.shutdown()
+    assert frames[0]["type"] == "result"
+    assert frames[0]["data"]["timeseries"]["tsNs"] == expected(NOW - HOUR, NOW)
+
+
 async def test_channels_that_do_not_fit_together_are_not_read_on_every_update():
     """Storing the history of one evicts the other: each is read at most once a minute."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)

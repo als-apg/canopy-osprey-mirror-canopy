@@ -369,15 +369,16 @@ class VoleDataSource:
                 return None
             deferral = buffer.deferral(canonical, now)
             history_id = buffer.history_id(canonical)
-            no_room = deferral is not None and deferral.reason == "no_room"
+            evicted = deferral is not None and deferral.reason == "evicted"
+            no_room = evicted or (deferral is not None and deferral.reason == "no_room")
             if deferral is not None:
                 # Another try with a shorter period may not be refused. The length of a period
                 # that ends now varies a little from one update to the next.
                 refused = deferral.reason == "refused" and end_ns - t0_ns >= deferral.span_ns - ARCHIVE_LAG_NS
                 if to_present and (deferral.reason == "failed" or refused):
                     raise HistoryUnavailable(deferral.detail, refusal=deferral.refusal)
-                if no_room and (history_id is None or (live and not buffer.ring_count(canonical))):
-                    # Not left to the join: a new, empty ring would pass there for a PV without values.
+                if no_room and (history_id is None or (live and (evicted or not buffer.ring_count(canonical)))):
+                    # Not left to the join: a new ring would pass there for the whole curve.
                     raise PVNotBuffered(f"No room to buffer {pv}", pvs=[canonical])
                 if deferral.reason == "not_archived":
                     self._require_a_sample(canonical)
@@ -496,6 +497,7 @@ class VoleDataSource:
         """
         canonical = strip_protocol_prefix(pv)
         max_points = self._buffer.max_points if grow else None
+        pinned = self._buffer.is_pinned(canonical)
         stored = await self._buffer.seed(canonical, samples, max_points=max_points)
         size = self._buffer.ring_max_points(canonical)
         if size is None or (grow and size < self._buffer.max_points):
@@ -503,7 +505,10 @@ class VoleDataSource:
             # dropped, or (pinned) shrunk to its settle depth: the history it holds
             # is cut. Leave it unprovisioned (marking would also recreate a dropped
             # ring) and retry after provision_retry_s, when there may be room.
-            self._buffer.defer_provision(canonical, Deferral(now_ns + self._buffer.provision_retry_ns, "no_room"))
+            # An unpinned ring is never shrunk: a small one is new, made while the old one was dropped.
+            retry_ns = now_ns + self._buffer.provision_retry_ns
+            reason = "no_room" if pinned and size is not None else "evicted"
+            self._buffer.defer_provision(canonical, Deferral(retry_ns, reason))
             logger.info("PV %s: seeded history was trimmed under memory pressure; retrying later", pv)
             return False
         logger.info("PV %s: seeded %d/%d samples from Mole", pv, stored, len(samples))

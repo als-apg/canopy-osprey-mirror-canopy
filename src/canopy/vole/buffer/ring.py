@@ -112,10 +112,15 @@ class Gap(NamedTuple):
 
 
 class Deferral(NamedTuple):
-    """Why, and until when, the archive is not asked for a PV again."""
+    """Why, and until when, the archive is not asked for a PV again.
+
+    ``no_room``: the ring was cut, and a live request gets what it keeps.
+    ``evicted``: the ring was dropped. A new one has none of its history, so a
+    live request is an error.
+    """
 
     until_ns: int
-    reason: Literal["failed", "refused", "not_archived", "no_room"]
+    reason: Literal["failed", "refused", "not_archived", "no_room", "evicted"]
     detail: str = ""
     #: Of a refused read: the status and code of the refusal, and how long the period was.
     refusal: tuple[int, ErrorCode] | None = None
