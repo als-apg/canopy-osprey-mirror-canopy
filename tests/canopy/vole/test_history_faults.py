@@ -1069,6 +1069,29 @@ async def test_a_ring_made_while_storing_evicts_its_channel_is_not_the_answer_to
         await rig.read_to_now(NOW - HOUR)
 
 
+async def test_a_ring_that_is_cut_then_dropped_while_storing_does_not_pass_for_the_cut_one():
+    """The last subscriber leaves while storing waits, another eviction drops the cut ring, and a readout opens."""
+    rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 100)
+    rig.buffer.pin(["P"], holder="formula")
+    await rig.live("Q")
+
+    async def leave(pvs):
+        rig.buffer._eviction._on_evict = None
+        assert rig.buffer.ring_count("P") == 10
+        rig.buffer.unpin("formula")
+        await rig.buffer.seed("R", await rig.archive.fetch_window("R", NOW - HOUR, NOW))
+        assert rig.buffer.ring_count("P") == 0
+        await rig.buffer.seed("P", [], max_points=1)
+        await rig.send("P", rig.clock.now_ns())
+
+    rig.buffer._eviction._on_evict = leave
+    now = rig.clock.now_ns()
+    assert await rig.read(now - HOUR, now) == expected(now - HOUR, now)
+    assert rig.buffer.ring_count("P") == 1
+    with pytest.raises(PVNotBuffered):
+        await rig.read_to_now(now - HOUR)
+
+
 async def _evicted_by_another_channel() -> Rig:
     """Q's history does not fit beside P's, so storing it drops P's ring. Q is then gone, and there is room again."""
     rig = Rig(global_bytes_max=BYTES_PER_SAMPLE * 400)

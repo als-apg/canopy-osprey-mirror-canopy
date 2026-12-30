@@ -497,7 +497,7 @@ class VoleDataSource:
         """
         canonical = strip_protocol_prefix(pv)
         max_points = self._buffer.max_points if grow else None
-        pinned = self._buffer.is_pinned(canonical)
+        ring_id = self._buffer.ring_id(canonical)
         stored = await self._buffer.seed(canonical, samples, max_points=max_points)
         size = self._buffer.ring_max_points(canonical)
         if size is None or (grow and size < self._buffer.max_points):
@@ -505,9 +505,9 @@ class VoleDataSource:
             # dropped, or (pinned) shrunk to its settle depth: the history it holds
             # is cut. Leave it unprovisioned (marking would also recreate a dropped
             # ring) and retry after provision_retry_s, when there may be room.
-            # An unpinned ring is never shrunk: a small one is new, made while the old one was dropped.
+            # A small ring can also be a new one, made after the old one was dropped.
             retry_ns = now_ns + self._buffer.provision_retry_ns
-            reason = "no_room" if pinned and size is not None else "evicted"
+            reason = "no_room" if size is not None and ring_id is self._buffer.ring_id(canonical) else "evicted"
             self._buffer.defer_provision(canonical, Deferral(retry_ns, reason))
             logger.info("PV %s: seeded history was trimmed under memory pressure; retrying later", pv)
             return False
