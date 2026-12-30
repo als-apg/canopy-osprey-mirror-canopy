@@ -234,6 +234,13 @@ async def test_seed_from_rings_trace_already_holds_keeps_the_loop_responsive():
     await asyncio.sleep(1.0)
     idle = await monitor.stop()
 
+    # After that idle second the processor runs this thread at a fraction of its speed
+    # for the first tens of milliseconds, which is most of the seed. The bound is on how
+    # the seed divides its work, so bring the thread up to speed with the same work first.
+    warm_until = time.perf_counter() + 0.1
+    while time.perf_counter() < warm_until:
+        rig.port.ring_slice("X", 0)
+
     c = Collector()
     monitor.start()
     await rig.sub("c", "s", _spec("TRIG_A"), c, t0=-HOUR)

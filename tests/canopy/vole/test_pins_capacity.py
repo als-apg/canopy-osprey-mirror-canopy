@@ -16,11 +16,12 @@ import pytest
 
 from canopy.core.clock import FakeClock
 from canopy.vole.config import VoleConfig
-from canopy.vole.errors import PVNotBuffered
+from canopy.vole.errors import PVNotBuffered, BufferAtCapacity
 from canopy.vole.adapter import VoleDataSource
 from canopy.contracts.sample import Sample, AlarmSeverity
 from canopy.vole.buffer.ring import BYTES_PER_SAMPLE
 from canopy.vole.buffer.store import PVStore
+from canopy.mole.adapters.base import PVNotFoundInArchiver
 from tests.canopy.vole.conftest import FakeIngestService
 from canopy.vole.services.grace_manager import GraceManager
 from canopy.vole.services.buffer_service import BufferService
@@ -261,10 +262,10 @@ class _Mole:
         self.refuse = refuse or set()
         self.calls: list[str] = []
 
-    async def fetch_window(self, pv, t0_ns, t1_ns, *, max_points=None):
+    async def fetch_window(self, pv, t0_ns, t1_ns, *, max_points=None, include_last_before=False):
         self.calls.append(pv)
         if pv in self.refuse:
-            raise RuntimeError(f"{pv} not archived")
+            raise PVNotFoundInArchiver(f"{pv} not archived")
         return [s for s in self.history.get(pv, []) if t0_ns <= s.ts_ns <= t1_ns]
 
 
@@ -407,10 +408,10 @@ class TestProvisioning:
 
         window = await source.read_aligned(["P"], NOW - 3600 * S, NOW, align="last", index="union")
         assert service.ring_max_points("P") == 10  # shrunk inside its own seed
-        assert window.ts_ns.size == 10
+        assert window.ts_ns.size == 200  # what was read answers this request
         assert not service.is_provisioned("P")
-        await source.read_aligned(["P"], NOW - 3600 * S, NOW, align="last", index="union")
-        assert mole.calls == ["P"]  # deferred: no fetch on every read
+        await source.read_aligned(["P"], NOW - 3600 * S, NOW, align="last", index="union", live=True)
+        assert mole.calls == ["P"]  # deferred: no fetch on every update
 
         service.unpin("t")
         await service.drop("OTHER")  # room again
@@ -514,5 +515,6 @@ class TestPinnedMemoryBound:
         assert scans == 0
 
         service.unpin("t")  # A and B become droppable: the next pass runs again
-        await service.append("A", _sample(30 * S), recv_ns=30)
+        with pytest.raises(BufferAtCapacity):  # it drops A itself
+            await service.append("A", _sample(30 * S), recv_ns=30)
         assert store.total_bytes <= config.global_bytes_max

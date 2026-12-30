@@ -7,9 +7,11 @@ monitor or describe. After the grace period the PV is released as before.
 
 import asyncio
 
+import pytest
+
 from tests.conftest import wait_for
 from canopy.hare.config import HareConfig
-from tests.canopy.hare.conftest import FakeWebSocket, settle
+from tests.canopy.hare.conftest import FakeWebSocket, settle, _FakeSub
 from canopy.hare.services.broker import PVBroker
 
 
@@ -149,6 +151,71 @@ async def test_zero_grace_releases_at_once(fake_connector):
     await broker.unsubscribe("c1", ["LIVE:1"])
     assert "LIVE:1" not in fake_connector.callbacks
     assert not broker._grace
+    await broker.stop()
+
+
+@pytest.mark.parametrize("grace", [0, 0.05], ids=["at once", "after the grace period"])
+async def test_pvs_subscribed_again_while_their_monitors_close_stay_live(fake_connector, monkeypatch, grace):
+    """The release that waits for an old monitor leaves alone what a new subscribe set up."""
+    pvs = ["LIVE:1", "LIVE:2"]
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def slow_close(self):
+        closing.set()
+        await closed.wait()
+
+    monkeypatch.setattr(_FakeSub, "close", slow_close)
+    broker = PVBroker(fake_connector, HareConfig(monitor_grace_seconds=grace))
+    broker.add_client("c1", FakeWebSocket())
+    await broker.subscribe("c1", pvs)
+    await settle(broker)
+    release = asyncio.create_task(broker.unsubscribe("c1", pvs))
+    await asyncio.sleep(0)
+    releases = [release, *broker._grace.values()]
+    async with asyncio.timeout(5):
+        await closing.wait()
+
+    ws = FakeWebSocket()
+    broker.add_client("c2", ws)
+    await broker.subscribe("c2", pvs)
+    await settle(broker)
+    closed.set()
+    await asyncio.gather(*releases)
+    ws.sent.clear()
+
+    for pv in pvs:
+        fake_connector.emit(pv, 7.0)
+    await settle(broker)
+    assert set(broker._monitors) == set(pvs)
+    assert {pv: d["value"] for m in ws.sent if m["type"] == "diff" for pv, d in m["data"].items()} == dict.fromkeys(
+        pvs, 7.0
+    )
+    await broker.stop()
+
+
+async def test_a_release_that_is_cancelled_closes_its_other_monitors(fake_connector, monkeypatch):
+    """The client that let the PVs go is gone while the first of them closes."""
+    close, closing = _FakeSub.close, asyncio.Event()
+
+    async def slow_close(self):
+        if self.pv == "LIVE:1":
+            closing.set()
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+        await close(self)
+
+    monkeypatch.setattr(_FakeSub, "close", slow_close)
+    broker = PVBroker(fake_connector, HareConfig(monitor_grace_seconds=0))
+    broker.add_client("c1", FakeWebSocket())
+    await broker.subscribe("c1", ["LIVE:1", "LIVE:2", "LIVE:3"])
+    release = asyncio.create_task(broker.unsubscribe("c1", ["LIVE:1", "LIVE:2", "LIVE:3"]))
+    async with asyncio.timeout(5):
+        await closing.wait()
+        release.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await release
+
+    assert set(fake_connector.callbacks) <= {"LIVE:1"}
     await broker.stop()
 
 

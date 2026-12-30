@@ -206,7 +206,7 @@ class TestCanonicalKeys:
                 ingest = gateway.get_ingest()
                 service = gateway.get_service()
                 await gateway.subscribe_latest(["ca://X:1"])
-                assert await wait_for(lambda: service.last_at_or_before("X:1", NOW) is not None)
+                assert await wait_for(lambda: service.read_latest_sync("X:1") is not None)
                 assert (await service.read_latest("X:1")).value == 7.0
 
                 dropped = await service._eviction.evict_lru(target_bytes=0)
@@ -217,7 +217,7 @@ class TestCanonicalKeys:
                 # Ring X was dropped with its value: only a fresh broker seed can refill it.
                 await gateway.subscribe_latest(["ca://X:1"])
                 assert ingest.is_subscribed("X:1")
-                assert await wait_for(lambda: service.last_at_or_before("X:1", NOW) is not None)
+                assert await wait_for(lambda: service.read_latest_sync("X:1") is not None)
                 latest = await service.read_latest("X:1")
                 assert latest is not None and latest.value == 7.0
         finally:

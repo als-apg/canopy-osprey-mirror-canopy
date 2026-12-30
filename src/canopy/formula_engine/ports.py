@@ -99,7 +99,13 @@ class DataSource(Protocol):
         align: AlignmentMode,
         index: IndexMode,
         grid_dt_ns: int | None = None,
-    ) -> AlignedWindow: ...
+        live: bool = False,
+    ) -> AlignedWindow:
+        """The samples of ``pvs`` in ``[t0_ns, t1_ns]`` on one time index.
+
+        ``live`` marks a window that follows now and is read again on every update.
+        """
+        ...
 
     async def read_binned(
         self,
@@ -145,6 +151,7 @@ class NullDataSource:
         align: AlignmentMode,
         index: IndexMode,
         grid_dt_ns: int | None = None,
+        live: bool = False,
     ) -> AlignedWindow:
         from canopy.formula_engine.errors import FormulaInputMissing
 

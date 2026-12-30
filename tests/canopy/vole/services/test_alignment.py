@@ -53,6 +53,22 @@ class TestIndexModes:
         result = svc.align(raw, 0, 1000, align="last", index="first_input")
         assert list(result.ts_ns) == [100, 300, 500]
 
+    @pytest.mark.parametrize("index", ["union", "first_input"])
+    def test_from_start_begins_where_every_pv_has_a_value(self, svc, index):
+        raw = {"A": [_s(300, 3.0)], "B": [_s(100, 1.0), _s(300, 2.0)]}
+        before = {"A": _s(50, 9.0)}
+        result = svc.align(raw, 100, 500, index=index, pre_window_samples=before, from_start=True)
+        assert list(result.ts_ns) == [100, 300]
+        assert result.arrays["A"].tolist() == [9.0, 3.0]
+        assert result.arrays["B"].tolist() == [1.0, 2.0]
+
+    @pytest.mark.parametrize("index", ["union", "first_input", "intersection"])
+    def test_from_start_makes_no_value_up(self, svc, index):
+        raw = {"A": [_s(300)], "B": [_s(300)]}
+        before = {"A": _s(50)} if index != "intersection" else {"A": _s(50), "B": _s(50)}
+        result = svc.align(raw, 100, 500, index=index, pre_window_samples=before, from_start=True)
+        assert list(result.ts_ns) == [300]
+
 
 class TestAlignLast:
     def test_forward_fill(self, svc):

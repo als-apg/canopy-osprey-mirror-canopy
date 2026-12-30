@@ -1,5 +1,7 @@
 """Tests for HareIngestService using a fake broker."""
 
+import asyncio
+
 from canopy.contracts.sample import AlarmSeverity
 from canopy.epics.pv_protocol import strip_protocol_prefix
 from canopy.vole.services.hare_ingest import HareIngestService
@@ -106,6 +108,50 @@ class TestHareIngestLifecycle:
         # Only one subscribe call to broker
         assert broker.subscriptions[HareIngestService.CLIENT_ID] == ["ca://PV:A"]
 
+        await ingest.stop()
+
+    async def test_subscribed_again_while_the_broker_still_unsubscribes(self, test_service):
+        """The broker is told anew: else the PV's new ring would have no live feed."""
+
+        class SlowBroker(FakeBroker):
+            held: set[str] = set()
+
+            async def subscribe(self, client_id: str, pvs: list[str]) -> list[str]:
+                self.held = self.held | set(pvs)
+                return await super().subscribe(client_id, pvs)
+
+            async def unsubscribe(self, client_id: str, pvs: list[str]) -> None:
+                self.held = self.held - set(pvs)
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+        broker = SlowBroker()
+        ingest = HareIngestService(test_service, broker)
+        await ingest.start()
+        await ingest.subscribe(["ca://PV:A"])
+        ending = asyncio.create_task(ingest.unsubscribe_canonical(["PV:A"]))
+        await asyncio.sleep(0)
+        assert await ingest.subscribe(["ca://PV:A"]) == ["ca://PV:A"]
+        await ending
+        assert broker.held == {"ca://PV:A"}
+        assert ingest.is_subscribed("PV:A")
+        await ingest.stop()
+
+    async def test_a_value_sent_within_subscribe_can_release_another_pv(self, test_service):
+        """The broker sends cached values before its ``subscribe`` returns. Storing one can evict a ring."""
+
+        class CachingBroker(FakeBroker):
+            async def subscribe(self, client_id: str, pvs: list[str]) -> list[str]:
+                if pvs == ["PV:B"]:
+                    await ingest.unsubscribe_canonical(["PV:A"])
+                return await super().subscribe(client_id, pvs)
+
+        ingest = HareIngestService(test_service, CachingBroker())
+        await ingest.start()
+        await ingest.subscribe(["PV:A"])
+        async with asyncio.timeout(5):
+            await ingest.subscribe(["PV:B"])
+        assert ingest.subscribed_pvs == {"PV:B"}
         await ingest.stop()
 
 

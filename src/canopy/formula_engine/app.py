@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,11 +7,12 @@ from fastapi import FastAPI
 from canopy.mole import gateway as mole_gateway
 from canopy.vole import gateway as vole_gateway
 from canopy.core.clock import SystemClock
-from canopy.core.errors import register_canopy_error_handler
+from canopy.core.errors import ModuleUnavailable, register_canopy_error_handler
 from canopy.vole.errors import IngestUnavailable
 from canopy.core.modules import tag_module
 from canopy.vole.adapter import VoleDataSource
 from canopy.formula_engine import gateway
+from canopy.contracts.sample import Sample
 from canopy.formula_engine.config import warn_legacy_env, get_formula_engine_config
 from canopy.formula_engine.runtime import mark_started
 from canopy.formula_engine.api.v1.router import router as v1_router
@@ -28,6 +30,15 @@ def _is_live_fed(name: str) -> bool:
         return vole_gateway.get_ingest().is_subscribed(name)
     except IngestUnavailable:
         return False
+
+
+async def _fetch_window(pv: str, t0_ns: int, t1_ns: int, **kwargs: Any) -> list[Sample]:
+    """Mole's window read; ``ModuleUnavailable`` in a deployment without Mole, which has no archive to ask."""
+    try:
+        mole_gateway.get_service()
+    except RuntimeError:
+        raise ModuleUnavailable("This deployment runs without the archiver module") from None
+    return await mole_gateway.fetch_window(pv, t0_ns, t1_ns, **kwargs)
 
 
 async def _enum_choices(name: str) -> list[str] | None:
@@ -49,7 +60,7 @@ async def formula_engine_lifespan():
     config = get_formula_engine_config()
     data_source = VoleDataSource(
         vole_gateway.get_service(),
-        fetch_window=mole_gateway.fetch_window,
+        fetch_window=_fetch_window,
         fetch_binned=mole_gateway.fetch_binned,
         subscribe_live=vole_gateway.subscribe_live,
         clock=SystemClock(),

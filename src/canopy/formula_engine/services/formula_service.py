@@ -118,7 +118,8 @@ class FormulaService:
             raise TableLiveOnly(
                 "a table formula is live-only: subscribe over the WebSocket with t1Ns=0 and a negative t0Ns"
             )
-        if t1_ns == 0:
+        live = t1_ns == 0
+        if live:
             t1_ns = time.time_ns()
         if t0_ns < 0:
             t0_ns = t1_ns + t0_ns
@@ -130,7 +131,9 @@ class FormulaService:
                 result = await evaluate_scalar_formula(spec, parsed, self._data_source, self._config)
                 return FormulaResult(kind="scalar", scalar=result)
             case "timeseries":
-                result = await evaluate_timeseries_formula(spec, parsed, self._data_source, t0_ns, t1_ns, self._config)
+                result = await evaluate_timeseries_formula(
+                    spec, parsed, self._data_source, t0_ns, t1_ns, self._config, live=live
+                )
                 return FormulaResult(kind="timeseries", timeseries=result)
             case "waveform":
                 result = await evaluate_waveform_formula(spec, parsed, self._data_source, self._config)

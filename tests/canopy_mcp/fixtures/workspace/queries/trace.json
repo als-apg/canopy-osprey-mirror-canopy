@@ -3,16 +3,16 @@
     "Query vectors for the trace tool.",
     "Authored in canopy (tests/canopy_mcp/fixtures/workspace/); every other holder keeps a byte-identical copy of the whole directory.",
     "ASCII-only, no trailing whitespace, exactly one final newline.",
-    "Every query is copied verbatim from react-trace's query tests at d52a7b9 (test: '<describe> > <it>'); a query a test builds from constants or a template is written out as the string the test builds.",
+    "Every query is copied verbatim from react-trace's query tests at the commit 'source' names for the file (test: '<describe> > <it>'); a query a test builds from constants or a template is written out as the string the test builds. A case whose test starts with 'viewer > ' is not copied: it states a rule of the viewer, or is the operator skill's example.",
     "verdict is what a command carrying the query as open_tool.query or set_query.query gets:",
     "invalid_command: the hub refuses the batch (the query is over 4096 UTF-8 bytes; the hub's only query bound).",
     "invalid_args: the viewer rejects the command (the tool's query grammar, its PV cap, or Trace's range).",
     "accepted: the command is applied; the tool's page falls back to its default for any key it cannot read.",
     "The viewer's rules: the query is decodable (every '&'-separated key and value survives decodeURIComponent); the distinct values of the tool's PV key (trace pv, correlation y, waveform pv; read as URLSearchParams does, '+' a space), blank ones not counted, number at most maxPvs.",
-    "Trace: maxPvs 12; at least one key is pv or range; a range, when present, is one react-trace reads: -<n><m|h|d|w|M> or custom with a local from (YYYY-MM-DDTHH:MM[:SS], no zone), an optional to of the same form, from not after to."
+    "Trace: maxPvs 12, counting the distinct pv values, the pvs of every plot in 'plots' and the inputs of every formula in it; at least one key is pv or range; a range, when present, is one react-trace reads: -<n><s|m|h|d|w|M> or custom with a from (YYYY-MM-DDTHH:MM[:SS[.mmm]], local without a zone or UTC with a Z), an optional to of the same form, from before to. The range of every plot in 'plots' is held to the same rule. A 'plots' value react-trace cannot read counts as absent."
   ],
   "tool": "trace",
-  "source": "react-trace d52a7b9 src/embed/query.test.ts",
+  "source": "react-trace d52a7b9 src/embed/query.test.ts; c252802 src/embed/query.plots.test.ts and the case 'custom with a zone other than Z' of query.test.ts",
   "cases": [
     {
       "name": "preset literal",
@@ -135,9 +135,9 @@
       "verdict": "invalid_args"
     },
     {
-      "name": "bad range: custom with a zone",
+      "name": "bad range: custom with a zone other than Z",
       "test": "parseTraceQuery > bad range (%s) warns once and yields -1h",
-      "query": "pv=A&range=custom&from=2026-09-30T10:00Z",
+      "query": "pv=A&range=custom&from=2026-09-30T10:00%2B02:00",
       "verdict": "invalid_args"
     },
     {
@@ -198,6 +198,120 @@
       "name": "unreadable plot",
       "test": "the plot key > is ignored with one warning when unreadable, keeping PVs and range",
       "query": "pv=A&range=-2h&plot=%7Bnope",
+      "verdict": "accepted"
+    },
+    {
+      "name": "utc range with from and to",
+      "test": "a range in UTC > is carried as it is: %s",
+      "query": "pv=A&range=custom&from=2026-11-01T08:30:15Z&to=2026-11-01T09:30:15.250Z",
+      "verdict": "accepted"
+    },
+    {
+      "name": "utc range without to",
+      "test": "a range in UTC > is carried as it is: %s",
+      "query": "pv=A&range=custom&from=2026-09-30T10:00Z",
+      "verdict": "accepted"
+    },
+    {
+      "name": "malformed utc range: 2026-09-30Z",
+      "test": "a range in UTC > is refused when it is malformed: %s",
+      "query": "pv=A&range=custom&from=2026-09-30Z",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "malformed utc range: 2026-09-30T10Z",
+      "test": "a range in UTC > is refused when it is malformed: %s",
+      "query": "pv=A&range=custom&from=2026-09-30T10Z",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "malformed utc range: 2026-13-30T10:00:00Z",
+      "test": "a range in UTC > is refused when it is malformed: %s",
+      "query": "pv=A&range=custom&from=2026-13-30T10:00:00Z",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "malformed utc range: 2026-09-30T10:00:00ZZ",
+      "test": "a range in UTC > is refused when it is malformed: %s",
+      "query": "pv=A&range=custom&from=2026-09-30T10:00:00ZZ",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "plots and formulas",
+      "test": "plots= > carries the plots after the first and every formula curve",
+      "query": "pv=X:A&range=-1h&plot={%22v%22:1,%22title%22:%22First%22}&plots={%22v%22:1,%22plots%22:[{%22range%22:%22custom%22,%22from%22:%222026-11-01T08:30:15Z%22,%22to%22:%222026-11-01T09:30:15.250Z%22,%22pvs%22:[%22X:B%22,%22X:C%22],%22plot%22:{%22title%22:%22Second%22,%22axes%22:[{%22name%22:%22Volts%22,%22logScale%22:true}]}}],%22formulas%22:[{%22plot%22:0,%22expression%22:%22{a}-{b}%22,%22inputs%22:{%22a%22:%22X:A%22},%22at%22:0,%22color%22:%22%23123456%22},{%22plot%22:1,%22expression%22:%22{a}-{b}%22,%22inputs%22:{%22a%22:%22X:B%22,%22b%22:%22X:C%22}}]}",
+      "verdict": "accepted"
+    },
+    {
+      "name": "plots entry with its pvs only",
+      "test": "plots= > an entry has the range and settings a query has when it leaves them out",
+      "query": "pv=X:A&plots=%7B%22v%22%3A1%2C%22plots%22%3A%5B%7B%22pvs%22%3A%5B%22X%3AB%22%5D%7D%5D%7D",
+      "verdict": "accepted"
+    },
+    {
+      "name": "plots unreadable",
+      "test": "plots= > is ignored when it is %s, with one warning",
+      "query": "pv=X:A&range=-4h&plots=%7B",
+      "verdict": "accepted"
+    },
+    {
+      "name": "plots of another version",
+      "test": "plots= > is ignored when it is %s, with one warning",
+      "query": "pv=X:A&range=-4h&plots=%7B%22v%22%3A2%2C%22plots%22%3A%5B%7B%22pvs%22%3A%5B%22X%3AB%22%5D%7D%5D%7D",
+      "verdict": "accepted"
+    },
+    {
+      "name": "plots no object",
+      "test": "plots= > is ignored when it is %s, with one warning",
+      "query": "pv=X:A&range=-4h&plots=%5B%5D",
+      "verdict": "accepted"
+    },
+    {
+      "name": "twelve channels on two plots",
+      "test": "viewer > at most 12 distinct channels over all plots and formula inputs",
+      "query": "pv=P1&pv=P2&pv=P3&pv=P4&pv=P5&pv=P6&range=-1h&plots={%22v%22:1,%22plots%22:[{%22pvs%22:[%22P1%22,%22P7%22,%22P8%22,%22P9%22,%22P10%22,%22P11%22,%22P12%22]}],%22formulas%22:[{%22plot%22:1,%22expression%22:%22{a}*2%22,%22inputs%22:{%22a%22:%22P7%22}}]}",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a thirteenth channel on plot 2",
+      "test": "viewer > at most 12 distinct channels over all plots and formula inputs",
+      "query": "pv=P1&pv=P2&pv=P3&pv=P4&pv=P5&pv=P6&range=-1h&plots={%22v%22:1,%22plots%22:[{%22pvs%22:[%22P7%22,%22P8%22,%22P9%22,%22P10%22,%22P11%22,%22P12%22,%22P13%22]}]}",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "a thirteenth channel as a formula input",
+      "test": "viewer > at most 12 distinct channels over all plots and formula inputs",
+      "query": "pv=P1&pv=P2&pv=P3&pv=P4&pv=P5&pv=P6&range=-1h&plots={%22v%22:1,%22plots%22:[{%22pvs%22:[%22P7%22,%22P8%22,%22P9%22,%22P10%22,%22P11%22,%22P12%22]}],%22formulas%22:[{%22plot%22:1,%22expression%22:%22{a}*2%22,%22inputs%22:{%22a%22:%22P13%22}}]}",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "a utc range on plot 2",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-1h&plots={%22v%22:1,%22plots%22:[{%22range%22:%22custom%22,%22from%22:%222026-09-30T17:00:00Z%22,%22to%22:%222026-09-30T18:00:00Z%22,%22pvs%22:[%22B%22]}]}",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a range in seconds",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-40s",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a range in seconds on plot 2",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-1h&plots={%22v%22:1,%22plots%22:[{%22range%22:%22-37.5s%22,%22pvs%22:[%22B%22]}]}",
+      "verdict": "accepted"
+    },
+    {
+      "name": "a malformed utc range on plot 2",
+      "test": "viewer > the range of every plot is readable",
+      "query": "pv=A&range=-1h&plots={%22v%22:1,%22plots%22:[{%22range%22:%22custom%22,%22from%22:%222026-09-30T17Z%22,%22to%22:%222026-09-30T18:00:00Z%22,%22pvs%22:[%22B%22]}]}",
+      "verdict": "invalid_args"
+    },
+    {
+      "name": "a live curve on plot 2 of a tab opened from a record",
+      "test": "viewer > the operator skill's example",
+      "query": "range=custom&from=2026-09-30T17:00:00Z&to=2026-09-30T18:00:00Z&plots={%22v%22:1,%22plots%22:[{%22range%22:%22custom%22,%22from%22:%222026-09-30T17:00:00Z%22,%22to%22:%222026-09-30T18:00:00Z%22,%22pvs%22:[%22B%22]}]}&view=tabs&active=1",
       "verdict": "accepted"
     }
   ]

@@ -13,7 +13,12 @@ import pytest
 
 from canopy.vole.errors import BufferAtCapacity
 from canopy.contracts.sample import AlarmSeverity
-from canopy.vole.buffer.ring import MAX_CLOSED_OUTAGES, PerPVRing, StoredSample
+from canopy.vole.buffer.ring import (
+    MAX_CLOSED_OUTAGES,
+    Deferral,
+    PerPVRing,
+    StoredSample,
+)
 from canopy.vole.services.hare_ingest import HareIngestService
 from canopy.vole.services.buffer_service import _RETRY_PRUNE_MIN
 
@@ -226,11 +231,12 @@ class TestBounds:
 
     def test_expired_ring_less_provision_deferrals_are_pruned(self, test_service, fake_clock):
         for i in range(_RETRY_PRUNE_MIN - 1):
-            test_service.defer_provision(f"OLD:{i}", fake_clock.now_ns() + S)
+            test_service.defer_provision(f"OLD:{i}", Deferral(fake_clock.now_ns() + S, "failed"))
         fake_clock.advance(2 * S)
-        test_service.defer_provision("NEW:1", fake_clock.now_ns() + S)  # reaches the mark: prunes
-        assert test_service._retry_after == {"NEW:1": fake_clock.now_ns() + S}
-        assert test_service.provision_retry_after_ns("OLD:0") == 0
+        new = Deferral(fake_clock.now_ns() + S, "failed")
+        test_service.defer_provision("NEW:1", new)  # reaches the mark: prunes
+        assert test_service._retry_after == {"NEW:1": new}
+        assert test_service.deferral("OLD:0", fake_clock.now_ns()) is None
 
 
 class TestReconnectOrder:
