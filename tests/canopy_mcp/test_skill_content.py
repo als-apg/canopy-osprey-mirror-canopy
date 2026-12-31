@@ -351,6 +351,15 @@ def test_skill_content_names_the_keys_only_a_tab_with_a_record_has() -> None:
         assert f"{key}=" not in grammar
 
 
+def test_skill_content_names_the_keys_only_a_correlation_tab_with_a_record_has() -> None:
+    queries = _section(OPERATOR, "Tool queries")
+    grammar, extra = _section(queries, "correlation", "###").split("On a tab with a `record`, and only there", 1)
+    assert set(re.findall(r"^- `(\w+)=", extra, flags=re.MULTILINE)) == {"dy", "dhide", "keep"}
+    for key in ("recorded:", "dhide=", "keep="):
+        assert key not in grammar
+    assert "In Correlation it is one more `y=<NAME>`" in _flat(queries)
+
+
 def test_skill_content_the_readme_names_the_same_record_arguments_and_reasons() -> None:
     row = _table(_section(README, "The two tools", "###"))["open_tool"].split("|")[0]
     required, optional = workspace.VERBS["open_tool"]
